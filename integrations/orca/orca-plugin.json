@@ -1,0 +1,56 @@
+{
+  "manifestVersion": 2,
+  "id": "taskfoot",
+  "name": "TaskFoot",
+  "version": "0.3.0",
+  "description": "为选定的本地 Windows 终端 Agent 创建专属目录，在状态变为完成时记录资源账单。",
+  "engines": {
+    "orca": ">=1.4.309"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "worker.mjs",
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ],
+  "contributes": {
+    "hooks": [
+      {
+        "event": "agent.launch.before",
+        "onError": "pass"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "binary",
+        "title": "TaskFoot 可执行文件",
+        "description": "受信任的 taskfoot.exe 绝对路径。留空不运行。",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "workspace",
+        "title": "允许接入的本地工作区",
+        "description": "只在这一个 Windows 工作区生效。填入完整目录路径，留空关闭。",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  }
+}

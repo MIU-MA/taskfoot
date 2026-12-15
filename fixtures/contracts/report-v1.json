@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "run_id": "7d2a2746-8741-4b8d-834c-ee0d9922b429",
+  "label": "review-75",
+  "started_at": "2026-12-15T01:00:00Z",
+  "elapsed_ms": 42000,
+  "status": "complete",
+  "process": {
+    "exit_code": 0,
+    "coverage": "job",
+    "cpu_ms": 6400,
+    "peak_commit_bytes": 545259520,
+    "observed_after_ms": 2000,
+    "remaining": [{"pid": 4100, "name": "helper.exe"}],
+    "warnings": []
+  },
+  "scan": {
+    "scope": "run_temp",
+    "complete": true,
+    "logical_bytes": 1090519040,
+    "review_bytes": 1073741824,
+    "protected_bytes": 0,
+    "other_bytes": 16777216,
+    "skipped_entries": 0,
+    "findings": [
+      {"path": "test/node_modules", "kind": "dependency", "bytes": 671088640, "reason": "dependency_tree"},
+      {"path": "transport/demo.tar.gz", "kind": "archive", "bytes": 402653184, "reason": "large_archive"}
+    ],
+    "warnings": []
+  },
+  "holds": ["live_descendant"]
+}

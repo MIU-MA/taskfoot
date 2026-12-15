@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "attribution": "unknown",
+  "scope": "manual_root",
+  "complete": true,
+  "logical_bytes": 76546048,
+  "review_bytes": 75497472,
+  "protected_bytes": 1048576,
+  "other_bytes": 0,
+  "skipped_entries": 0,
+  "findings": [
+    {
+      "path": "demo.tar.gz",
+      "kind": "archive",
+      "bytes": 67108864,
+      "reason": "large_archive",
+      "modified_at": "2026-12-15T08:24:55.0168728Z"
+    },
+    {
+      "path": "review-75/head/node_modules",
+      "kind": "dependency",
+      "bytes": 5242880,
+      "reason": "dependency_tree",
+      "modified_at": "2026-12-15T08:24:55.0163526Z"
+    },
+    {
+      "path": "review-75/base/node_modules",
+      "kind": "dependency",
+      "bytes": 3145728,
+      "reason": "dependency_tree",
+      "modified_at": "2026-12-15T08:24:55.0152779Z"
+    }
+  ],
+  "warnings": [],
+  "protections": [
+    {
+      "path": "review-75",
+      "reason": "environment",
+      "bytes": 4096
+    },
+    {
+      "path": "review-75/head/node_modules",
+      "reason": "database",
+      "bytes": 1044480
+    }
+  ],
+  "stats": {
+    "elapsed_ms": 1,
+    "entries_seen": 10,
+    "max_entries": 1000000,
+    "max_seconds": 120,
+    "workers": 2,
+    "skipped_by_reason": {},
+    "protected_by_reason": {
+      "database": 1044480,
+      "environment": 4096
+    },
+    "finding_count": 3,
+    "review_group_count": 2,
+    "dependency_count": 2,
+    "dependency_bytes": 8388608,
+    "archive_count": 1,
+    "archive_bytes": 67108864
+  },
+  "review_groups": [
+    {
+      "path": "demo.tar.gz",
+      "kind": "archive",
+      "review_bytes": 67108864,
+      "dependency_bytes": 0,
+      "archive_bytes": 67108864,
+      "finding_count": 1,
+      "modified_at": "2026-12-15T08:24:55.0168728Z",
+      "protected_bytes": 0,
+      "protected_by_reason": {},
+      "warnings": [],
+      "skipped_entries": 0
+    },
+    {
+      "path": "review-75",
+      "kind": "directory",
+      "review_bytes": 8388608,
+      "dependency_bytes": 8388608,
+      "archive_bytes": 0,
+      "finding_count": 2,
+      "modified_at": "2026-12-15T08:24:55.0163526Z",
+      "largest_finding": {
+        "path": "review-75/head/node_modules",
+        "kind": "dependency",
+        "bytes": 5242880,
+        "reason": "dependency_tree",
+        "modified_at": "2026-12-15T08:24:55.0163526Z"
+      },
+      "protected_bytes": 1048576,
+      "protected_by_reason": {
+        "database": 1044480,
+        "environment": 4096
+      },
+      "warnings": [],
+      "skipped_entries": 0
+    }
+  ]
+}

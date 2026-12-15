@@ -1,0 +1,2 @@
+# T0 · Windows 11 x64 MSVC
+路径独占见 MVP-Orca.md 第 06 节。CLI 见 contracts::HELP。退出码按第 05 节，拒绝非法根返回 2，真实扫描部分结果返回 4。运行时 std::io::Error 不直接展示。警告只允许稳定的 snake_case 码。时间用 UTC RFC3339。路径用 / 分隔的相对路径，根本身可用 . 表示。scan 产出 ManualRoot，T3 设置 RunTemp。保护原因按相对路径和原因分组，发现项目可用 project_detected 警告。T2 的故障注入限于测试代码。测试用各 worktree 下 target 的 UUID 子目录，CLI 子进程可单独指定 LOCALAPPDATA 为新建的绝对本地测试目录。禁止修改全局配置。执行 cargo check --locked 和 cargo test --locked --lib contracts。

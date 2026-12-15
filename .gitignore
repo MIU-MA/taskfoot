@@ -1,0 +1,7 @@
+/target/
+/integrations/orca/.orca/
+/integrations/orca/node_modules/
+/.scratch/
+/taskfoot-t1/
+/taskfoot-t2/
+/taskfoot-t5/

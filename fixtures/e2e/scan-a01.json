@@ -1,0 +1,28 @@
+{
+  "attribution": "unknown",
+  "complete": true,
+  "findings": [
+    {
+      "bytes": 67108864,
+      "kind": "archive",
+      "modified_at": "2026-12-15T06:12:02.3492682Z",
+      "path": "demo.tar.gz",
+      "reason": "large_archive"
+    },
+    {
+      "bytes": 8388608,
+      "kind": "dependency",
+      "modified_at": "2026-12-15T06:12:02.346268Z",
+      "path": "node_modules",
+      "reason": "dependency_tree"
+    }
+  ],
+  "logical_bytes": 76546048,
+  "other_bytes": 1048576,
+  "protected_bytes": 0,
+  "review_bytes": 75497472,
+  "schema_version": 1,
+  "scope": "manual_root",
+  "skipped_entries": 0,
+  "warnings": []
+}

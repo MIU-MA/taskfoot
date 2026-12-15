@@ -1,0 +1,161 @@
+//! Reproduce a busy temporary directory without consulting the real TEMP.
+//! First build the release CLI, then run this example with --release.
+use serde_json::Value;
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::Instant,
+};
+use taskfoot::{contracts::DirectoryId, disk::directory_id};
+use uuid::Uuid;
+
+const MIB: u64 = 1024 * 1024;
+
+struct Fixture {
+    root: PathBuf,
+    id: DirectoryId,
+    files: u64,
+    entries: u64,
+}
+impl Fixture {
+    fn new(large: bool) -> io::Result<Self> {
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+        directory_id(&target)?;
+        let root = target.join(format!("scan-bench-{}", Uuid::new_v4()));
+        fs::create_dir(&root)?;
+        let (projects, per_project, empty) = if large {
+            (512, 400, 12_000)
+        } else {
+            (128, 128, 1000)
+        };
+        let tree = Self {
+            id: directory_id(&root)?,
+            root,
+            files: projects * per_project,
+            entries: projects * (per_project + 2) + empty + 4,
+        };
+        for i in 0..empty {
+            fs::create_dir(tree.root.join(format!(".empty-{i:05}")))?;
+        }
+        for i in 0..projects {
+            let dir = tree.root.join(format!("test-{i:04}"));
+            fs::create_dir(&dir)?;
+            let deps = dir.join("node_modules");
+            fs::create_dir(&deps)?;
+            for j in 0..per_project {
+                fs::File::create_new(deps.join(format!("file-{j:03}.bin")))?.set_len(128)?;
+            }
+        }
+        fs::File::create_new(tree.root.join("build.zip"))?.set_len(64 * MIB)?;
+        fs::create_dir(tree.root.join("outputs"))?;
+        fs::File::create_new(tree.root.join("outputs/only.tgz"))?.set_len(64 * MIB)?;
+        fs::File::create_new(tree.root.join("note"))?.set_len(4)?;
+        Ok(tree)
+    }
+    fn measure(&self, cli: &Path, label: &str, flags: &[&str], full: bool) -> io::Result<()> {
+        let start = Instant::now();
+        let out = Command::new(cli)
+            .args(["scan", "--root"])
+            .arg(&self.root)
+            .args(["--json", "--top", "1"])
+            .args(flags)
+            .env("LOCALAPPDATA", &self.root)
+            .stdin(Stdio::null())
+            .output()?;
+        let elapsed = start.elapsed().as_secs_f64() * 1000.;
+        let result: Value = serde_json::from_slice(&out.stdout)?;
+        assert_eq!(result["attribution"], "unknown");
+        let stats = &result["stats"];
+        println!(
+            "{label}  wall_ms={elapsed:.2}  entries={}  workers={}  review_bytes={}  warnings={}",
+            stats["entries_seen"], stats["workers"], result["review_bytes"], result["warnings"]
+        );
+        // A machine that finishes the whole tree within a second is also
+        // correct. Still check every byte and entry when it does.
+        if full || (label == "one-second" && out.status.success()) {
+            assert_eq!(out.status.code(), Some(0));
+            assert_eq!(result["complete"], true);
+            assert_eq!(result["review_bytes"], self.files * 128 + 64 * MIB);
+            assert_eq!(result["protected_bytes"], 64 * MIB);
+            assert_eq!(result["other_bytes"], 4);
+            assert_eq!(result["logical_bytes"], self.files * 128 + 128 * MIB + 4);
+            if !stats.is_null() {
+                assert_eq!(stats["entries_seen"], self.entries);
+            }
+        } else {
+            assert_eq!(out.status.code(), Some(4));
+            assert_eq!(result["complete"], false);
+            let codes = result["warnings"].as_array().unwrap();
+            assert!(codes.iter().any(|x| x == "scan_limit"));
+            if label == "one-second" {
+                assert!(codes.iter().any(|x| x == "time_limit"));
+            } else {
+                assert!(
+                    codes
+                        .iter()
+                        .any(|x| x == "entry_limit" || x == "time_limit")
+                );
+            }
+            assert!(
+                stats["entries_seen"].as_u64().unwrap() <= stats["max_entries"].as_u64().unwrap()
+            );
+        }
+        Ok(())
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if !directory_id(&self.root).is_ok_and(|id| id == self.id)
+            || fs::remove_dir_all(&self.root).is_err()
+        {
+            eprintln!("基准夹具未清理，请复核 target 下本轮 scan-bench 目录。");
+        }
+    }
+}
+fn main() -> io::Result<()> {
+    let mut large = false;
+    let mut baseline = None;
+    let mut args = env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--large" {
+            large = true
+        } else if arg == "--baseline" {
+            baseline = Some(PathBuf::from(
+                args.next().expect("supply v0.1 taskfoot.exe"),
+            ))
+        } else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+    }
+    let cli = env::current_exe()?
+        .parent()
+        .unwrap()
+        .with_file_name("taskfoot.exe");
+    assert!(
+        cli.is_file(),
+        "build taskfoot.exe in the same profile first"
+    );
+    let tree = Fixture::new(large)?;
+    println!("synthetic_entries={}", tree.entries);
+    if large {
+        tree.measure(&cli, "default", &[], false)?;
+        tree.measure(&cli, "one-second", &["--max-seconds", "1", "--deep"], false)?;
+        tree.measure(&cli, "deep", &["--deep"], true)?;
+    } else {
+        for round in 1..=3 {
+            if let Some(old) = &baseline
+                && round % 2 == 1
+            {
+                tree.measure(old, "baseline", &[], true)?;
+            }
+            tree.measure(&cli, "current", &[], true)?;
+            if let Some(old) = &baseline
+                && round % 2 == 0
+            {
+                tree.measure(old, "baseline", &[], true)?;
+            }
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,26 @@
+{
+  "protected": [
+    ".git/",
+    ".git",
+    ".env*",
+    "src/",
+    "outputs/",
+    "*.db",
+    "*.db-*",
+    "*.sqlite*",
+    "*-wal",
+    "*-shm",
+    "*.vhdx",
+    "PG_VERSION 所在整棵树",
+    "Docker 数据目录",
+    "多硬链接"
+  ],
+  "exceptions": [
+    "node_modules 内第三方源码归依赖，数据库等仍保护"
+  ],
+  "review": [
+    "最外层 node_modules",
+    "依赖外 >= 67108864 字节 .zip .tar .tar.gz .tgz"
+  ],
+  "project": "发现项目标志时禁止处理整个上层目录"
+}

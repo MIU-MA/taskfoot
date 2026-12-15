@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; connect-src 'none'; form-action 'none'">
+<title>TaskFoot · 任务资源账单</title>
+<style>
+:root{--bg:#f2f5f6;--ink:#132d36;--soft:#58717b;--border:#dce5e8;--deep:#0c343e;--teal:#007b72;--mint:#c1f2de;--green:#006a56;--amber:#955113;--red:#ab4135;--mono:"Cascadia Mono",Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);font:14px/1.55 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}
+button,input,select{color:inherit;font:inherit}button,select{cursor:pointer}button:focus-visible,input:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:3px solid #05a794;outline-offset:2px}
+button{border:0;background:none;padding:0}h1,h2,p,h3{margin:0}
+header{border-bottom:1px solid var(--border);background:white}
+.wrap{width:min(1260px,94%);margin:0 auto}
+.flex{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:21px;letter-spacing:-.6px}
+.brand small{color:var(--soft);font:12px var(--mono);letter-spacing:0}
+header>.wrap{height:68px}.local{display:flex;align-items:center;gap:8px;color:var(--soft);font-size:12px}
+.local i{width:7px;height:7px;border-radius:50%;background:var(--teal);box-shadow:0 0 0 4px #e1f5ef}
+.title{margin:30px 0 22px;align-items:flex-end}
+h1{font-size:28px;letter-spacing:-.6px;font-weight:700}h2{font-size:17px;font-weight:650}h3{font-size:14px}
+p,.quiet{color:var(--soft);font-size:13px}p{margin-top:4px}
+#dataNotes{color:var(--amber);font-weight:500}
+.filters{display:flex;flex-wrap:wrap;gap:10px}
+input,select{border:1px solid #d1dee2;border-radius:9px;background:white;padding:9px 12px;min-width:0;height:42px}
+input{width:240px}input::placeholder{color:#71858b}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);overflow:hidden;background:var(--deep);color:white;border-radius:16px;padding:22px 0}
+.stats article{display:flex;gap:5px;flex-direction:column;position:relative;min-width:0;padding:0 25px;border-left:1px solid #ffffff27}
+.stats article:first-child{border:0}
+.stats span{font-size:13px;color:#c3d9dc}.stats strong{font-size:30px;line-height:1.3;letter-spacing:-.8px;font-weight:600}.stats small{color:#a7c9cc;font-size:12px}
+.stats article:nth-child(2) strong{color:#82efd0}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 350px;gap:18px;margin-top:18px;align-items:start}
+.card{background:white;border:1px solid var(--border);border-radius:16px;min-width:0;overflow:hidden}
+.block{padding:20px 23px}
+.tabs{display:flex;gap:2px;background:#edf3f4;border-radius:8px;padding:3px}
+.tabs button{font-size:12px;font-weight:600;padding:6px 12px;border-radius:6px;color:var(--soft)}
+.tabs button[aria-pressed=true]{background:white;box-shadow:0 1px 4px #1133481c;color:var(--teal)}
+.plot{display:grid;grid-template-columns:74px minmax(0,1fr);padding:10px 0 0;position:relative}
+.axis{font:11px/1.2 var(--mono);color:#617880;display:flex;flex-direction:column;justify-content:space-between;height:165px;text-align:right;padding-right:12px}
+#bars{height:154px;display:flex;align-items:end;justify-content:space-around;gap:clamp(1px,.35vw,6px);margin:5px 0;background:linear-gradient(to bottom,#e4ecef 1px,transparent 1px) top left/100% 33.3333%;border-bottom:1px solid #c8d7dc}
+#bars button{height:100%;flex:1;display:flex;align-items:end;justify-content:center;position:relative;max-width:70px;border-radius:5px 5px 0 0;min-width:1px}
+#bars button:hover,#bars button[aria-pressed=true]{background:#e7f7f4}
+#bars .column{display:block;min-width:1px;width:min(68%,36px);background:#87cfc2;border-radius:5px 5px 0 0;overflow:hidden;min-height:3px}
+#bars .partial .column{background:repeating-linear-gradient(135deg,#fdc27c 0 3px,#fff0d3 3px 6px)}
+#bars .unknown .column{height:5px!important;background:#bbc9ce}
+#bars [aria-pressed=true]:not(.unknown,.partial) .column,#bars button:hover:not(.unknown,.partial) .column{background:var(--teal)}
+.axisX{margin-left:74px;font-size:11px;color:var(--soft)}.legend{margin-top:15px;font-size:12px;color:var(--soft)}
+.dot{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px;background:var(--teal)}.dot.amber{background:#fdc27c}.dot.grey{background:#bbc9ce}
+.legend>span{display:inline-flex;align-items:center;gap:14px}
+#chartInfo{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;color:var(--teal)}
+.list{margin-top:18px}.head{padding:17px 22px}
+.table{overflow:auto;max-height:460px}
+.row{display:grid;grid-template-columns:minmax(118px,1.8fr) minmax(74px,1fr) minmax(78px,1fr) 80px 66px;gap:9px;align-items:center;
+border-top:1px solid #e9eff1;width:100%;text-align:left;padding:13px 21px;min-width:536px;position:relative}
+.row.labels{font-size:12px;color:var(--soft);background:#f7f9fa;position:sticky;top:0;z-index:1;padding-top:9px;padding-bottom:9px}
+button.row:hover{background:#f5faf9}button.row[aria-pressed=true]{background:#edf9f6;box-shadow:inset 3px 0 0 var(--teal)}
+.row b,.row small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row b{font-weight:600}.row small{font-size:12px;color:var(--soft);margin-top:3px}
+.badge{display:inline-block;justify-self:start;font-size:12px;font-weight:600;padding:3px 9px;border-radius:6px;color:var(--green);background:#dff5eb;white-space:nowrap}
+.badge.stop{color:#6a6675;background:#eff1f5}.badge.fail{color:var(--red);background:#fcecea}.badge.wait{color:var(--amber);background:#fff2db}
+#detail{position:sticky;top:14px}
+#detail h2{font-size:20px;overflow-wrap:anywhere;line-height:1.35;margin:11px 0 4px}
+#detail h3{margin-bottom:9px}
+#detail section{padding:15px 0;border-bottom:1px solid #e5ecee}#detail section:last-child{border:0;padding-bottom:0}
+.pair{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:13px;margin:7px 0}
+.pair span{color:var(--soft);flex-shrink:0}.pair strong{font-weight:600;text-align:right;overflow-wrap:anywhere}
+#detail .num{font-size:23px;font-weight:600}
+.stack{display:flex;gap:2px;border-radius:4px;height:9px;background:#edf1f4;overflow:hidden;margin:8px 0 12px}
+.hold{color:#714114;background:#fff5e5;border-radius:9px;padding:12px;margin:12px 0;font-size:13px}.hold.ok{background:#ebf8f5;color:var(--green)}
+#detail code{display:block;background:#f2f5f6;padding:9px;border-radius:6px;font:12px/1.5 var(--mono);word-break:break-all;user-select:all}
+.copy{color:var(--teal);font-size:13px;font-weight:600;margin-top:8px}
+.empty{padding:32px 16px;text-align:center;color:var(--soft)}
+[hidden]{display:none!important}
+footer{margin:22px auto 30px!important;color:#5b727b;font-size:12px}
+@media(max-width:1000px){.layout{grid-template-columns:minmax(0,1fr) 295px;gap:12px}.stats article{padding:0 16px}.stats strong{font-size:26px}.block{padding:16px}.row{padding-left:14px;padding-right:14px}.legend{gap:8px}}
+@media(max-width:860px){.layout{grid-template-columns:minmax(0,1fr)}#detail{position:static}.filters{width:100%}input{flex:1}.title{margin:18px 0}.stats{grid-template-columns:1fr 1fr;row-gap:18px}.stats article:nth-child(3){border:0}.stats article{padding:0 14px}.block{padding:17px}.stats strong{font-size:24px}.local time{display:none}.axisX{margin-left:56px}.plot{grid-template-columns:56px minmax(0,1fr)}.axis{font-size:10px;padding-right:5px}}
+@media(max-width:560px){.row{grid-template-columns:minmax(84px,1.8fr) minmax(60px,1fr) 59px;min-width:0}.row>:nth-child(3),.row>:nth-child(4){display:none}.row>:nth-child(2){font-size:12px}.stats article{padding:0 11px}.stats article small{font-size:11px}.stats strong{font-size:21px}h1{font-size:24px}.tabs button{padding:5px 9px}.tabs{width:100%;justify-content:space-between}.badge{padding:3px 7px}}
+@media print{body{background:white}.filters,.tabs,.copy{display:none}.table{max-height:none}.layout{display:block}#detail{position:static}.stats{color:#123;background:none}.stats span,.stats small,.stats article:nth-child(2) strong{color:#123}.row{break-inside:avoid}}
+</style>
+</head>
+<body>
+<header><div class="wrap flex">
+<div class="brand"><svg width="33" height="33" viewBox="0 0 32 32" aria-hidden="true"><rect x="0" y="0" width="32" height="32" rx="9" fill="#103b44"/><path d="M7 23v-5h5v5zm7 0V13h5v10zm7 0V8h5v15z" fill="#81e8c8"/><path d="M7 9h9M7 13h4" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>TaskFoot <small>v0.3</small></div>
+<div class="local"><i></i> 本地快照 <time id="time"></time></div>
+</div></header>
+<main class="wrap">
+<div class="flex title"><div><h1>任务资源账单</h1><p>按任务查看留存和进程快照。不同轮次的目录可能重叠，数据不累计。</p><p id="dataNotes"></p></div>
+<div class="filters"><input type="search" aria-label="搜索任务" placeholder="搜索任务标签或编号" id="search"><select id="source" aria-label="按来源筛选"><option value="">全部来源</option><option value="command">命令</option><option value="codex">Codex</option><option value="orca">Orca</option></select></div></div>
+<div class="stats">
+<article><span>任务记录</span><strong id="count"></strong><small id="countNote"></small></article>
+<article><span>最大临时留存</span><strong id="max"></strong><small>筛选内单次观测的最大值</small></article>
+<article><span>可预览缓存</span><strong id="caches"></strong><small>结算时满足条件，操作前需复核</small></article>
+<article><span>观测到存活进程的任务</span><strong id="alive"></strong><small id="unknown"></small></article>
+</div>
+<div class="layout">
+<div>
+<div class="card block" id="trend">
+<div class="flex"><div><h2>每次任务的变化</h2><p id="window"></p></div><div class="tabs" aria-label="图表指标">
+<button data-key="temp">临时留存</button><button data-key="work">工作留存</button><button data-key="review">复核量</button><button data-key="elapsed_ms">耗时</button>
+</div></div>
+<div class="plot"><div class="axis" id="axis"></div><div id="bars" aria-label="按时间排列，选择柱形查看任务详情"></div></div>
+<div class="flex axisX"><span id="from"></span><span id="to"></span></div>
+<div class="legend flex"><span><label><i class="dot"></i>已观测</label><label><i class="dot amber"></i>部分</label><label><i class="dot grey"></i>未知</label></span><div id="chartInfo"></div></div>
+</div>
+<div class="card list"><div class="head flex"><h2>任务记录</h2><span id="total" class="quiet"></span></div>
+<div class="table"><div class="row labels"><span>任务 / 开始时间</span><span>临时留存</span><span>复核量</span><span>来源</span><span>状态</span></div><div id="rows"></div></div>
+<div class="empty" id="empty" hidden><h3>没有匹配的记录</h3><p>请调整筛选，或在完成新的任务后重新导出。</p></div></div>
+</div>
+<aside class="card block" id="detail" aria-label="任务详情" aria-live="polite"></aside>
+</div>
+</main>
+<footer class="wrap">数据来自本机历史，时间按浏览器所在时区显示。文件逻辑长度不代表可回收空间。此页面不联网，不执行隔离或恢复操作。</footer>
+<script id="data" type="application/json">__TASKFOOT_JSON__</script>
+<script>
+'use strict'
+const byId = id => document.getElementById(id)
+const db = JSON.parse(byId('data').textContent)
+const origin = {command:'命令', codex:'Codex', orca:'Orca'}
+const outcome = {succeeded:'成功',failed:'失败',interrupted:'中断',stopped:'结束',running:'待结算',unfinished:'未完成'}
+const info = {run_temp:'仅本次命令专用目录，未跟踪目录外写入。',suggested_directories:'只计本轮建议目录，命令可能使用了其他位置。',session_snapshot:'终端会话目录快照，多轮可能共用同一目录。',legacy_report:'旧版记录，仅有首次任务报告。',unfinished:'尚未生成最终报告，可能仍在运行或已中断。'}
+let metric='temp', selected=null, rows=[]
+const node=(tag, value, cls) => {
+  const el=document.createElement(tag)
+  if (value != null) el.textContent=value
+  if (cls) el.className=cls
+  return el
+}
+function time(stamp,short=false) {
+  const d=new Date(stamp)
+  const pad=n=>String(n).padStart(2,'0')
+  return (short?'':d.getFullYear()+'-')+pad(d.getMonth()+1)+'-'+pad(d.getDate())+' '+pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds())
+}
+function bytes(n) {
+  if(n==null) return '未知'
+  let i=0
+  while(n>=1024 && i<5){i++;n/=1024}
+  const digits=i===0?0:n>=100?0:n>=10?1:2
+  return Number(n.toFixed(digits))+' '+['B','KiB','MiB','GiB','TiB','PiB'][i]
+}
+function duration(n) {
+  if(n==null) return '未知'
+  if(n<1000) return Math.round(n)+' ms'
+  return n<60000?Number((n/1000).toFixed(1))+' 秒':Math.floor(n/60000)+' 分 '+Math.floor(n%60000/1000)+' 秒'
+}
+function amount(s,field='logical_bytes'){
+  return (s && !s.complete?'≥ ':'')+bytes(s?.[field])
+}
+function status(r){
+  const color=r.outcome==='failed'?'fail':['interrupted','unfinished','running'].includes(r.outcome)?'wait':r.outcome==='stopped'?'stop':''
+  return node('span',outcome[r.outcome],'badge '+color)
+}
+function pair(name,val){
+  const e=node('div',null,'pair')
+  e.append(node('span',name),node('strong',val))
+  return e
+}
+function showDetails(){
+  const el=byId('detail'), r=selected
+  el.replaceChildren()
+  if(!r){el.append(node('h2','选择一条任务'),node('p','选中图表或列表中的任务可查看详细证据。'));return}
+  const name=node('div',null,'flex')
+  name.append(node('b',origin[r.source]+'  /  任务详情','quiet'),status(r))
+  el.append(name,node('h2',r.label),node('p',time(r.started_at)+' 开始 · '+duration(r.elapsed_ms)))
+  const dir=node('section')
+  dir.append(node('h3','临时目录留存'),node('div',amount(r.temp),'num'))
+  const stack=node('div',null,'stack')
+  dir.append(stack)
+  for (const [key,label,color] of [['review_bytes','值得复核','#007c70'],['protected_bytes','已保护','#e89b48'],['other_bytes','未分类','#98aeb8']]){
+    const bar=node('span')
+    bar.style.background=color
+    bar.style.width=(r.temp?.logical_bytes?100*r.temp[key]/r.temp.logical_bytes:0)+'%'
+    if(r.temp?.[key]>0)stack.append(bar)
+    const line=pair(label,amount(r.temp,key))
+    const dot=node('i',null,'dot')
+    dot.style.background=color
+    line.firstChild.prepend(dot)
+    dir.append(line)
+  }
+  dir.append(pair('独立工作目录',amount(r.work)),node('p',info[r.scope]))
+  const proc=node('section')
+  proc.append(node('h3','进程快照'),pair('根进程退出码',r.exit_code??'未知'),
+    pair('作业 CPU 时间',duration(r.cpu_ms)),pair('峰值提交内存',bytes(r.peak_commit_bytes)),
+    pair('观测时仍运行',r.remaining==null?'未知':r.remaining+' 个'))
+  const git=node('section')
+  git.append(node('h3','复核依据'),pair('开始时 Git',r.git_before??'未知'),pair('结束时 Git',r.git_after??'未知'))
+  const note=r.holds.length?r.reasons.join(' · '):r.recoverable_count?'有 '+r.recoverable_count+' 处缓存可预览，请确认用途并检查当前占用。':'无符合隔离规则的缓存。'
+  git.append(node('div',note,'hold'+(r.holds.length?'':' ok')))
+  const action=node('section')
+  const command='taskfoot '+(['legacy_report','unfinished'].includes(r.scope)?'show':'bill')+' '+r.run_id
+  const code=node('code',command), copy=node('button','复制查看命令','copy')
+  copy.onclick=async()=>{
+    try{await navigator.clipboard.writeText(command);copy.textContent='已复制'}catch{
+      const range=document.createRange();range.selectNodeContents(code)
+      const sel=window.getSelection();sel.removeAllRanges();sel.addRange(range)
+      copy.textContent='命令已选中，请按 Ctrl+C'
+    }
+  }
+  action.append(code,copy)
+  el.append(dir,proc,git,action)
+}
+const value=r=>metric==='review'?r.temp?.review_bytes:metric==='elapsed_ms'?r.elapsed_ms:r[metric]?.logical_bytes
+const format=n=>metric==='elapsed_ms'?duration(n):bytes(n)
+const partial=r=>metric!=='elapsed_ms' && r[metric==='review'?'temp':metric]?.complete===false
+const describe=r=>r.label+' · '+time(r.started_at,true)+' · '+(partial(r)?'≥ ':'')+format(value(r))
+function selectRow(r,focusDetails){
+  selected=r
+  for(const el of document.querySelectorAll('[data-run]')) el.setAttribute('aria-pressed',String(el.dataset.run===r.run_id))
+  byId('chartInfo').textContent=describe(r)
+  showDetails()
+  if(focusDetails && matchMedia('(max-width:860px)').matches)byId('detail').scrollIntoView({block:'start'})
+}
+function plot(){
+  const bars=byId('bars'),axis=byId('axis')
+  bars.replaceChildren();axis.replaceChildren()
+  for (const btn of document.querySelectorAll('[data-key]'))btn.setAttribute('aria-pressed',String(btn.dataset.key===metric))
+  byId('trend').hidden=!rows.length
+  if(!rows.length)return
+  let start=Math.max(0,rows.indexOf(selected)-23)
+  const recent=rows.slice(start,start+48).reverse()
+  const max=Math.max(3,...recent.map(r=>value(r)??0))
+  const step=Math.ceil(max/3)
+  for(let i=3;i>=0;i--) axis.append(node('div',format(i*step)))
+  byId('from').textContent=time(recent[0].started_at,true)
+  byId('to').textContent=recent.length>1?time(recent.at(-1).started_at,true):''
+  byId('window').textContent='按开始时间从早到晚，展示 '+recent.length+' 次记录'
+  for(const r of recent) {
+    const n=value(r)
+    const btn=node('button',null,n==null?'unknown':partial(r)?'partial':'')
+    btn.dataset.run=r.run_id
+    btn.title=describe(r)
+    btn.setAttribute('aria-label',btn.title)
+    btn.setAttribute('aria-pressed',String(r===selected))
+    const bar=node('span',null,'column')
+    bar.style.height=(100*(n??0)/(3*step))+'%'
+    btn.append(bar)
+    btn.onclick=()=>selectRow(r,true)
+    btn.onmouseenter=btn.onfocus=()=>{byId('chartInfo').textContent=describe(r)}
+    btn.onmouseleave=btn.onblur=()=>{byId('chartInfo').textContent=describe(selected)}
+    bars.append(btn)
+  }
+  byId('chartInfo').textContent=describe(selected)
+}
+function render(){
+  const term=byId('search').value.trim().toLowerCase()
+  const originFilter=byId('source').value
+  rows=db.rows.filter(r=>(!originFilter||r.source===originFilter)&&(r.label+' '+r.run_id).toLowerCase().includes(term))
+  if(!rows.includes(selected))selected=rows[0]
+  byId('count').textContent=rows.length
+  byId('countNote').textContent='导出 '+db.rows.length+' 条 · 共登记 '+db.found+' 次'
+  const known=rows.filter(r=>r.temp)
+  byId('max').textContent=known.length?(known.some(r=>!r.temp.complete)?'≥ ':'')+bytes(Math.max(...known.map(r=>r.temp.logical_bytes))):'未知'
+  byId('caches').textContent=rows.reduce((sum,r)=>sum+r.recoverable_count,0)+' 处'
+  byId('alive').textContent=rows.some(r=>r.remaining!=null)?rows.filter(r=>r.remaining>0).length:'未知'
+  byId('unknown').textContent=rows.filter(r=>r.remaining==null).length+' 次进程状态未知'
+  byId('total').textContent=rows.length+' 条 · 最新在前'
+  byId('empty').hidden=!!rows.length
+  const list=byId('rows');list.replaceChildren()
+  for(const r of rows){
+    const line=node('button',null,'row'), name=node('span')
+    name.append(node('b',r.label),node('small',time(r.started_at,true)))
+    line.append(name,node('span',amount(r.temp)),node('span',amount(r.temp,'review_bytes')),node('span',origin[r.source]),status(r))
+    line.title=r.run_id
+    line.dataset.run=r.run_id
+    line.setAttribute('aria-pressed',String(r===selected))
+    line.onclick=()=>{selectRow(r,true);plot()}
+    list.append(line)
+  }
+  plot();showDetails()
+}
+byId('time').textContent='导出于 '+time(db.generated_at)
+byId('dataNotes').textContent=[db.invalid?'有 '+db.invalid+' 条记录无法核验':'',db.truncated?'仅包含最近 '+db.rows.length+' 条有效记录':''].filter(Boolean).join(' · ')
+byId('search').oninput=byId('source').onchange=render
+for(const btn of document.querySelectorAll('[data-key]'))btn.onclick=()=>{metric=btn.dataset.key;plot()}
+render()
+</script>
+</body>
+</html>
