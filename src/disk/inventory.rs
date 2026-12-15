@@ -1,6 +1,6 @@
 //! Manual-scan reporting is deliberately separate from the v1 run report.
 //! Aggregate only final, identity-deduplicated findings, before applying Top N.
-use super::{Budget, Coverage, Kind, ScanResult};
+use super::{Budget, Coverage, FILE_ATTRIBUTE_DIRECTORY, Group, Item, Kind, Notes, ScanResult};
 use crate::contracts::Finding;
 use serde::Serialize;
 use std::{
@@ -16,10 +16,100 @@ pub struct Inventory {
     pub scan: ScanResult,
     pub stats: ScanStats,
     pub review_groups: Vec<ReviewGroup>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub space: Vec<SpaceRow>,
+}
+
+#[derive(Default, Clone, Copy, Debug, Serialize)]
+pub(super) struct Location {
+    pub logical_bytes: u64,
+    pub review_bytes: u64,
+    pub protected_bytes: u64,
+    pub other_bytes: u64,
+}
+
+impl Location {
+    pub(super) fn add(&mut self, group: &Group, bytes: u64) {
+        self.logical_bytes += bytes;
+        match group {
+            Group::Dependency(_) | Group::Archive(_) => self.review_bytes += bytes,
+            Group::Protected(_, _) => self.protected_bytes += bytes,
+            Group::Other => self.other_bytes += bytes,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SpaceRow {
+    pub path: String,
+    pub kind: &'static str,
+    #[serde(flatten)]
+    pub(super) usage: Location,
+    pub warnings: Vec<&'static str>,
+}
+
+impl SpaceRow {
+    pub fn logical_bytes(&self) -> u64 {
+        self.usage.logical_bytes
+    }
+    pub fn review_bytes(&self) -> u64 {
+        self.usage.review_bytes
+    }
+    pub fn protected_bytes(&self) -> u64 {
+        self.usage.protected_bytes
+    }
+    pub fn other_bytes(&self) -> u64 {
+        self.usage.other_bytes
+    }
+}
+
+pub(super) fn rank(
+    usage: Vec<Location>,
+    root: &[Item],
+    top: usize,
+    notes: &HashMap<String, Notes>,
+) -> Vec<SpaceRow> {
+    let mut keys: Vec<_> = (0..usage.len())
+        .filter(|&i| usage[i].logical_bytes > 0)
+        .collect();
+    let order = |&a: &usize, &b: &usize| {
+        usage[b]
+            .logical_bytes
+            .cmp(&usage[a].logical_bytes)
+            .then_with(|| root[a].name.cmp(&root[b].name))
+    };
+    if keys.len() > top {
+        keys.select_nth_unstable_by(top, order);
+        keys.truncate(top);
+    }
+    keys.sort_unstable_by(order);
+    keys.into_iter()
+        .map(|i| {
+            let e = &root[i];
+            let mut warnings = Vec::new();
+            if let Some(n) = notes.get(&e.name) {
+                warnings.extend(n.warnings.iter().copied());
+                if n.shared {
+                    warnings.push("shared_file");
+                }
+            }
+            SpaceRow {
+                path: e.name.clone(),
+                kind: if e.attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                    "directory"
+                } else {
+                    "file"
+                },
+                usage: usage[i],
+                warnings,
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Default, Serialize)]
 pub struct ScanStats {
+    pub tool_memory: Option<crate::memory::ToolMemory>,
     pub elapsed_ms: u64,
     pub entries_seen: usize,
     pub max_entries: usize,
@@ -150,8 +240,10 @@ impl Inventory {
         stats.review_group_count = review_groups.len();
         stats.skipped_by_reason = coverage.totals.skips;
         stats.elapsed_ms = started.elapsed().as_millis() as u64;
+        stats.tool_memory = crate::memory::ToolMemory::current();
         Self {
             schema_version: 1,
+            space: coverage.space,
             attribution: "unknown",
             scan,
             stats,

@@ -92,7 +92,7 @@ fn history(id: Uuid, verify: bool, json: bool) -> i32 {
     }
     0
 }
-fn run(label: String, spec: RunSpec) -> i32 {
+fn run(label: String, spec: RunSpec, cargo_target: bool) -> i32 {
     let id = spec.run_id;
     let Ok(h) = store::begin(id, label) else {
         return failure(
@@ -103,7 +103,7 @@ fn run(label: String, spec: RunSpec) -> i32 {
         );
     };
     let cwd = std::env::current_dir().unwrap_or_default();
-    let Ok(context) = ledger::register(&h, ledger::Source::Command, id, &cwd) else {
+    let Ok(context) = ledger::register(&h, ledger::Source::Command, id, &cwd, cargo_target) else {
         return failure(
             false,
             2,
@@ -112,7 +112,25 @@ fn run(label: String, spec: RunSpec) -> i32 {
         );
     };
     diagnostic(format_args!("任务编号    {id}"));
-    let Ok((process, elapsed)) = runner::execute(&spec, &h.tmp) else {
+    if disk::directory_id(&h.tmp).ok() != Some(h.start.temp)
+        || disk::directory_id(&h.tmp.with_file_name("work")).ok() != Some(context.work)
+    {
+        return failure(
+            false,
+            2,
+            "identity_changed",
+            "启动前专用目录身份发生变化，程序未启动",
+        );
+    }
+    let execute = if cargo_target {
+        diagnostic(format_args!(
+            "已为子进程设置独立 CARGO_TARGET_DIR，可能触发重编译，工作产物将保留。"
+        ));
+        runner::execute_with_cargo_target
+    } else {
+        runner::execute
+    };
+    let Ok((process, elapsed)) = execute(&spec, &h.tmp) else {
         return failure(
             false,
             2,
@@ -169,14 +187,14 @@ fn dispatch(args: Vec<std::ffi::OsString>) -> i32 {
     };
     match action {
         Action::Help => {
-            println!("{HELP}");
+            println!("TaskFoot {VERSION}{HELP}");
             0
         }
         Action::Version => {
-            println!("TaskFoot {}", env!("CARGO_PKG_VERSION"));
+            println!("TaskFoot {VERSION}");
             0
         }
-        Action::Run(label, spec) => run(label, spec),
+        Action::Run(label, spec, cargo_target) => run(label, spec, cargo_target),
         Action::Hook(source) => hooks::handle(source),
         Action::Connect(install) => hooks::connect(install),
         Action::Review(path, top) => operations::review(&path, top, json),
@@ -186,7 +204,9 @@ fn dispatch(args: Vec<std::ffi::OsString>) -> i32 {
         Action::Manage(id, request) => operations::manage(id, request, json),
         Action::History(id, verify) => history(id, verify, json),
         Action::Scan(options) => {
-            let mut inventory = match disk::inventory(&options.root, options.budget) {
+            let top = if options.space { options.top } else { 0 };
+            let mut inventory = match disk::inventory_with_space(&options.root, options.budget, top)
+            {
                 Ok(s) => s,
                 Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
                     return failure(

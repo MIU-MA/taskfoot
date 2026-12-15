@@ -1,4 +1,6 @@
 //! Only synthetic directories under target, real CLI processes and Git repositories.
+#[path = "support/junction.rs"]
+mod junction;
 #[path = "../src/runner/test_support.rs"]
 mod support;
 use serde_json::{Value, json};
@@ -148,6 +150,7 @@ fn confirm_is_per_cache_preview_rechecks_and_restores_without_overwrite() {
     let exported = c.json(&["dashboard", "--out", "audit.html"], 0);
     assert_eq!(exported["rows"], 1);
     let html = fs::read_to_string(c.project.join("audit.html")).unwrap();
+    assert!(html.contains(&format!("v{}", taskfoot::contracts::VERSION)));
     assert!(html.contains(r"Review \u003ca\u003e \u0026") && !html.contains("Review <a>"));
     assert!(!html.contains("file_id") && !html.contains("test/node_modules"));
     c.json(&["dashboard", "--out", "audit.html"], 3);
@@ -210,6 +213,50 @@ fn confirm_is_per_cache_preview_rechecks_and_restores_without_overwrite() {
     c.json(&["bill", &id], 3);
     c.json(&["plan", &id], 4);
     assert_eq!(c.json(&["history"], 4)["invalid"], 1);
+}
+
+#[test]
+fn replacing_a_parent_with_a_junction_after_preview_never_moves_either_tree() {
+    let c = Case::new();
+    let id = c.run("0");
+    let plan = c.json(&["plan", &id], 0);
+    let code = plan["items"][0]["confirmation"].as_str().unwrap();
+    let parent = c.home(&id).join("tmp/test/node_modules/.vite");
+    let saved = c.local.join("kept");
+    let outside = c.local.join("outside");
+    fs::create_dir_all(outside.join("deps")).unwrap();
+    fs::write(outside.join("deps/chunk-1.js"), SENTINEL).unwrap();
+    fs::rename(&parent, &saved).unwrap();
+    fs::create_dir(&parent).unwrap();
+    junction::link(&c.local, &parent, &outside);
+    let result = c.json(&["quarantine", &id, "--confirm", code], 4);
+    fs::remove_dir(&parent).unwrap(); // only the synthetic link
+    assert_eq!(result["items"][0]["state"], "review_changed");
+    assert!(result["items"][0]["confirmation"].is_null());
+    assert_eq!(c.json(&["vault"], 0)["items"], json!([]));
+    assert_eq!(
+        fs::read_to_string(outside.join("deps/chunk-1.js")).unwrap(),
+        SENTINEL
+    );
+    assert_eq!(saved.join("deps/chunk-1.js").metadata().unwrap().len(), 101);
+}
+
+#[test]
+fn a_new_ntfs_stream_after_preview_explains_why_the_confirmation_is_refused() {
+    let c = Case::new();
+    let id = c.run("0");
+    let plan = c.json(&["plan", &id], 0);
+    let code = plan["items"][0]["confirmation"].as_str().unwrap();
+    let dir = c.home(&id).join("tmp/test/node_modules/.vite/deps");
+    let ads = dir.join("chunk-1.js:fixture");
+    fs::write(&ads, SENTINEL).unwrap();
+    let result = c.json(&["quarantine", &id, "--confirm", code], 4);
+    assert_eq!(result["items"][0]["state"], "named_stream");
+    assert!(result["items"][0]["confirmation"].is_null());
+    assert_eq!(result["released_bytes"], 0);
+    assert_eq!(c.json(&["vault"], 0)["items"], json!([]));
+    assert_eq!(fs::read_to_string(ads).unwrap(), SENTINEL);
+    assert_eq!(dir.join("chunk-1.js").metadata().unwrap().len(), 101);
 }
 
 #[test]
@@ -287,6 +334,51 @@ fn vault_keeps_unknown_or_replaced_locations_unverified() {
 }
 
 #[test]
+fn review_does_not_borrow_locks_from_unrelated_ancestors() {
+    let c = Case::new();
+    let empty = c.json(&["review", "--root", "."], 0);
+    assert_eq!(empty["deletion"]["status"], "not_proven");
+    assert!(empty["deletion"]["safe_bytes"].is_null());
+    let nested = c.project.join("child");
+    let deps = nested.join("node_modules");
+    fs::create_dir_all(&deps).unwrap();
+    fs::write(c.project.join("package.json"), b"{}").unwrap();
+    fs::write(c.project.join("package-lock.json"), b"{}").unwrap();
+    fs::write(nested.join("package.json"), b"{}").unwrap();
+    fs::write(deps.join("module.js"), b"entry").unwrap();
+    let check = || c.json(&["review", "--root", "."], 0);
+    let v = check();
+    assert!(v["checks"]["items"][0]["lockfile"].is_null());
+    assert_eq!(v["checks"]["items"][0]["basis"], "manifest_only");
+    fs::write(nested.join("package-lock.json"), b"{}").unwrap();
+    let v = check();
+    assert_eq!(v["checks"]["items"][0]["basis"], "manifest_and_lock");
+    // Even with a local lock, the project itself must be retained.
+    assert_eq!(v["deletion"]["status"], "hold");
+    assert_eq!(v["deletion"]["scope"], "whole_root");
+    assert!(
+        v["deletion"]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("protected_present"))
+    );
+    assert!(
+        v["deletion"]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("project_detected"))
+    );
+    assert!(v["deletion"]["safe_bytes"].is_null());
+    assert_eq!(v["deletion"]["permanent_delete_supported"], false);
+    let lock = fs::File::open(deps.join("module.js")).unwrap();
+    let busy = check();
+    assert_eq!(busy["checks"]["items"][0]["sharing"], "in_use");
+    assert_eq!(busy["deletion"]["status"], "hold");
+    drop(lock);
+    assert_eq!(fs::read(deps.join("module.js")).unwrap(), b"entry");
+}
+
+#[test]
 fn git_dirty_unknown_and_changed_after_plan_block_isolation() {
     let c = Case::new();
     c.git(&["init", "-q"]);
@@ -337,6 +429,79 @@ fn linked_worktrees_are_checked_and_unknown_git_indirection_is_refused() {
     assert_eq!(read(0)["git"]["unstaged"], 1);
     fs::write(linked.join(".git"), b"gitdir: ../.git\n").unwrap();
     assert_eq!(read(4)["git"]["state"], "unknown");
+}
+
+#[test]
+fn cargo_target_is_opt_in_measured_in_work_and_never_eligible() {
+    let c = Case::new();
+    c.call(
+        &["run", "--label", "--cargo-target", "--", BIN, "--version"],
+        2,
+    );
+    assert!(!c.local.join("TaskFoot").exists());
+    c.call(
+        &["run", "--cargo-target", "--cargo-target", "--", "cargo.exe"],
+        2,
+    );
+    fs::write(
+        c.project.join("Cargo.toml"),
+        "[package]\nname='fixture'\nversion='0.1.0'\nedition='2024'\n",
+    )
+    .unwrap();
+    fs::create_dir(c.project.join("src")).unwrap();
+    fs::write(
+        c.project.join("src/lib.rs"),
+        b"pub fn add(a:u32,b:u32)->u32{a+b}",
+    )
+    .unwrap();
+    let inherited = c.local.join("inherited");
+    let build = |redirect: bool| {
+        let mut cmd = c.cmd();
+        cmd.env("CARGO_TARGET_DIR", &inherited).arg("run");
+        if redirect {
+            cmd.arg("--cargo-target");
+        }
+        let out = c.assert(
+            cmd.args([
+                "--label",
+                "compile",
+                "--",
+                env!("CARGO"),
+                "build",
+                "--offline",
+                "-q",
+            ])
+            .output()
+            .unwrap(),
+            0,
+        );
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .split_whitespace()
+            .find_map(|s| Uuid::parse_str(s).ok())
+            .unwrap()
+            .to_string()
+    };
+    let id = build(true);
+    let bill = c.json(&["bill", &id], 0);
+    assert_eq!(bill["cargo_target"], true);
+    assert!(bill["work"]["logical_bytes"].as_u64().unwrap() > 0);
+    for key in ["peak_working_set_bytes", "peak_commit_bytes"] {
+        assert!(bill["tool_memory"][key].as_u64().unwrap() > 0);
+    }
+    assert!(
+        c.home(&id)
+            .join("work/cargo-target/debug/libfixture.rlib")
+            .is_file()
+    );
+    assert!(!c.project.join("target").exists());
+    assert!(!inherited.exists());
+    assert_eq!(bill["recoverable_count"], 0);
+    let plain = build(false);
+    assert!(inherited.join("debug/libfixture.rlib").is_file());
+    let bill = c.json(&["bill", &plain], 0);
+    assert_eq!(bill["cargo_target"], false);
+    assert_eq!(bill["work"]["logical_bytes"], 0);
 }
 
 #[test]
@@ -410,6 +575,7 @@ fn codex_replays_and_interrupts_are_private_and_idempotent() {
     assert_eq!(a["temp"]["logical_bytes"], 5);
     assert_eq!(a["work"]["logical_bytes"], 3);
     assert!(a["remaining"].is_null());
+    assert!(a["tool_memory"].is_null() && a["cargo_target"] == false);
     assert_eq!(b["outcome"], "interrupted");
     assert!(b["temp"].is_null() && b["cpu_ms"].is_null());
     c.json(&["plan", &id], 4);
@@ -422,6 +588,14 @@ fn codex_replays_and_interrupts_are_private_and_idempotent() {
                 && !data.contains("合成 workspace")
         );
     }
+    let mut forged = a;
+    forged["tool_memory"] = json!({"peak_working_set_bytes": 1, "peak_commit_bytes": 1});
+    fs::write(
+        c.home(&id).join("bill.json"),
+        serde_json::to_vec(&forged).unwrap(),
+    )
+    .unwrap();
+    c.json(&["bill", &id], 3);
 }
 
 #[test]

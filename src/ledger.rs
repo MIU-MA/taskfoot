@@ -48,6 +48,8 @@ pub enum Outcome {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Context {
+    #[serde(default)]
+    pub cargo_target: bool,
     pub run_id: Uuid,
     pub origin: Source,
     pub owner: Uuid,
@@ -82,6 +84,8 @@ impl From<&ScanResult> for Usage {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Bill {
+    #[serde(default)]
+    pub cargo_target: bool,
     pub schema_version: u32,
     pub run_id: Uuid,
     pub label: String,
@@ -94,6 +98,8 @@ pub struct Bill {
     pub exit_code: Option<u32>,
     pub cpu_ms: Option<u64>,
     pub peak_commit_bytes: Option<u64>,
+    #[serde(default)]
+    pub tool_memory: Option<taskfoot::memory::ToolMemory>,
     pub remaining: Option<usize>,
     pub temp: Option<Usage>,
     pub work: Option<Usage>,
@@ -108,7 +114,13 @@ pub struct Bill {
 pub fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
 }
-pub fn register(h: &History, origin: Source, owner: Uuid, workspace: &Path) -> io::Result<Context> {
+pub fn register(
+    h: &History,
+    origin: Source,
+    owner: Uuid,
+    workspace: &Path,
+    cargo_target: bool,
+) -> io::Result<Context> {
     let state = store::checked(&h.start)?;
     let cwd = disk::directory_id(workspace).ok();
     let git_before = if origin == Source::Orca {
@@ -117,6 +129,7 @@ pub fn register(h: &History, origin: Source, owner: Uuid, workspace: &Path) -> i
         git_check::inspect(workspace)
     };
     let ctx = Context {
+        cargo_target,
         run_id: h.start.run_id,
         origin,
         owner,
@@ -130,7 +143,10 @@ pub fn register(h: &History, origin: Source, owner: Uuid, workspace: &Path) -> i
 pub fn context(h: &History) -> io::Result<Context> {
     let dir = store::checked(&h.start)?;
     let ctx: Context = dir.read("context.json")?;
-    if ctx.run_id != h.start.run_id || (ctx.origin != Source::Orca && ctx.owner != ctx.run_id) {
+    if ctx.run_id != h.start.run_id
+        || (ctx.origin != Source::Orca && ctx.owner != ctx.run_id)
+        || (ctx.origin != Source::Command && ctx.cargo_target)
+    {
         return Err(invalid());
     }
     Ok(ctx)
@@ -146,7 +162,9 @@ pub fn get(h: &History) -> io::Result<Bill> {
         || (b.recoverable_count > 0 && (!b.holds.is_empty() || b.checks.truncated))
         || (b.source == Source::Command) != h.report.is_some()
         || (b.source != Source::Command
-            && (b.cpu_ms.is_some()
+            && (b.tool_memory.is_some()
+                || b.cargo_target
+                || b.cpu_ms.is_some()
                 || b.peak_commit_bytes.is_some()
                 || b.remaining.is_some()
                 || b.exit_code.is_some()
@@ -325,6 +343,7 @@ pub fn account(
     }
     let proofs: Vec<Seal> = if holds.is_empty() { seals } else { vec![] };
     let b = Bill {
+        cargo_target: ctx.cargo_target,
         schema_version: 1,
         run_id: h.start.run_id,
         label: h.start.label.clone(),
@@ -337,6 +356,11 @@ pub fn account(
         exit_code: p.and_then(|p| p.exit_code),
         cpu_ms: p.and_then(|p| p.cpu_ms),
         peak_commit_bytes: p.and_then(|p| p.peak_commit_bytes),
+        tool_memory: if ctx.origin == Source::Command {
+            taskfoot::memory::ToolMemory::current()
+        } else {
+            None
+        },
         remaining: p.and_then(|p| p.remaining.as_ref()).map(Vec::len),
         temp: temp.map(Usage::from),
         work: work.as_ref().map(Usage::from),
@@ -384,6 +408,10 @@ pub fn amount(u: Option<&Usage>) -> String {
 pub fn explain(code: &str) -> &str {
     match code {
         "observer_only" => "仅观察事件，不能隔离",
+        "unknown_origin" => "手动指定的位置缺少任务归属证据",
+        "incomplete_review" => "复核未覆盖全部对象",
+        "protected_present" => "范围内有受保护文件",
+        "unknown_contents" => "仍有未分类文件，保留",
         "task_not_successful" => "任务未成功结束",
         "git_dirty" => "有未提交或未跟踪的文件",
         "git_unknown" => "无法确认 Git 状态",
@@ -392,8 +420,8 @@ pub fn explain(code: &str) -> &str {
         "reference_unresolved" => "有文件占用或无法完成复核",
         "cache_layout" => "匹配缓存布局，可尝试重新生成",
         "manifest_and_lock" => "发现清单及锁文件，未验证能否重新安装",
-        "manifest_only" => "只有依赖清单，版本未锁定",
-        "rebuild_unknown" => "缺少依赖锁定证据",
+        "manifest_only" => "仅确认同级清单，未见可用的同级锁文件",
+        "rebuild_unknown" => "没有足够的同级依赖锁定证据",
         "unique_archive_possible" => "归档可能包含唯一成果，请保留",
         "hold" => "内容未通过复核，保留",
         "no_conflict_observed" => "未见共享冲突",
@@ -402,13 +430,16 @@ pub fn explain(code: &str) -> &str {
         "missing" => "位置缺失",
         "occupied_or_changed" => "同名位置已占用或已替换",
         "unexpected_entry" => "出现未识别的文件或目录",
+        "named_stream" => "发现 NTFS 附加数据流，保留",
+        "streams_unverified" => "无法核验 NTFS 数据流，保留",
+        "special_attributes" => "发现只读、隐藏、系统或加密属性，保留",
         "unverified" => "无法核实",
         "eligible" => "可确认隔离",
         "isolated" => "已隔离，可恢复",
         "restored" => "已恢复",
         "wrong_state" => "与当前状态不符",
         "workspace_changed" => "请从启动任务时的原目录复核",
-        "review_changed" => "本次复核与首次记录不符",
+        "review_changed" => "目录含保护标志、发生变化或无法完整复核",
         "not_managed" => "只有通过完整观测的命令专用临时目录可以隔离",
         "unfinished" => "尚无最终记录，可能仍在运行或已中断",
         "legacy_report" => "仅有原始报告，没有隔离凭据",
@@ -438,7 +469,7 @@ pub fn checks_text(review: &Review) -> String {
         );
     }
     if review.truncated {
-        out.push_str("仅列出部分复核项，未知内容保留。\n");
+        out.push_str("复核未覆盖全部对象，未能核实的内容请保留。\n");
     }
     out
 }
@@ -448,6 +479,16 @@ pub fn brief(b: &Bill) -> String {
         amount(b.work.as_ref()),
         b.git_after.summary()
     );
+    let _ = writeln!(out, "{}", crate::report::tool_memory(b.tool_memory));
+    if b.cargo_target {
+        out.push_str("编译目录    已指定 work/cargo-target，工作产物保留。\n");
+    }
+    if [&b.temp, &b.work].iter().all(|u| {
+        u.as_ref()
+            .is_some_and(|s| s.complete && s.logical_bytes == 0)
+    }) {
+        out.push_str("计量边界    专用目录为空，项目和共享缓存等位置仍可能有写入。\n");
+    }
     if !b.holds.is_empty() {
         let _ = writeln!(
             out,
@@ -504,12 +545,20 @@ pub fn render(b: &Bill) -> String {
     );
     let _ = writeln!(
         out,
-        "进程        退出 {} · CPU {} · 峰值提交 {} · 当时仍运行 {}",
+        "作业进程    退出 {} · CPU {} · 峰值提交 {} · 当时仍运行 {}",
         b.exit_code.map(|v| v.to_string()).unwrap_or("未知".into()),
         b.cpu_ms.map(|v| format!("{v} ms")).unwrap_or("未知".into()),
         b.peak_commit_bytes.map(size).unwrap_or("未知".into()),
         b.remaining.map(|v| v.to_string()).unwrap_or("未知".into())
     );
+    if b.source == Source::Command {
+        let _ = writeln!(out, "{}", crate::report::tool_memory(b.tool_memory));
+        if b.cargo_target {
+            out.push_str(
+                "编译目录    已为子进程指定 work/cargo-target，命令可覆盖该设置。工作产物保留。\n",
+            );
+        }
+    }
     if !b.holds.is_empty() {
         let _ = writeln!(
             out,
@@ -523,6 +572,8 @@ pub fn render(b: &Bill) -> String {
     }
     if b.recoverable_count > 0 {
         let _ = writeln!(out, "复核缓存    taskfoot plan {}", b.run_id);
+    } else if b.source == Source::Command && b.holds.is_empty() {
+        out.push_str("复核缓存    没有符合隔离条件的缓存。请保留工作产物和其他文件。\n");
     }
     for (name, checks) in [("临时目录", &b.checks), ("工作目录", &b.work_checks)] {
         if !checks.items.is_empty() {

@@ -69,6 +69,53 @@ impl Drop for Case {
 }
 
 #[test]
+fn space_includes_unknown_and_protected_locations_without_changing_review() {
+    let c = Case::new();
+    c.file("largest/raw.bin", 300);
+    c.file("largest/.env", 9);
+    c.file("large-at-root.bin", 200);
+    c.file("outputs/keep.txt", 100);
+    c.file("smaller/node_modules/dep.js", 90);
+    c.file("empty", 0);
+    let v = c.json(&["--space"], 0);
+    let rows = v["space"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0]["path"], "largest");
+    assert_eq!(rows[0]["logical_bytes"], 309);
+    assert_eq!(rows[0]["other_bytes"], 300);
+    assert_eq!(rows[0]["protected_bytes"], 9);
+    assert_eq!(rows[1]["kind"], "file");
+    assert_eq!(rows[2]["protected_bytes"], 100);
+    assert_eq!(rows[3]["review_bytes"], 90);
+    for field in [
+        "logical_bytes",
+        "review_bytes",
+        "protected_bytes",
+        "other_bytes",
+    ] {
+        assert_eq!(
+            rows.iter()
+                .map(|row| row[field].as_u64().unwrap())
+                .sum::<u64>(),
+            v[field]
+        );
+    }
+    let top = c.json(&["--space", "--top", "1"], 0);
+    assert_eq!(top["space"].as_array().unwrap().len(), 1);
+    assert_eq!(top["review_groups"][0]["path"], "smaller");
+    assert_eq!(top["logical_bytes"], 699);
+    assert!(
+        top["stats"]["tool_memory"]["peak_working_set_bytes"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert!(c.json(&["--top", "1"], 0).get("space").is_none());
+    assert!(c.json(&["--space", "--top", "0"], 0).get("space").is_none());
+    assert!(c.invoke(&["--space"], 0).contains("留存排行"));
+}
+
+#[test]
 fn rank_after_grouping_and_before_top_n() {
     let c = Case::new();
     for (name, mb, ms) in [("base", 38, 0), ("head", 36, 900), ("fix", 28, 300)] {
@@ -158,7 +205,10 @@ fn shared_across_branches_is_counted_once_and_both_stay_flagged() {
     c.file("beta/node_modules/lib.js", 10);
     fs::hard_link(&link, c.path.join("beta/node_modules/copy.bin")).unwrap();
     for _ in 0..8 {
-        let v = c.json(&["--deep"], 0);
+        let v = c.json(&["--deep", "--space"], 0);
+        assert_eq!(v["space"][0]["path"], "alpha");
+        assert_eq!(v["space"][0]["logical_bytes"], 8 * MIB + 10);
+        assert_eq!(v["space"][1]["logical_bytes"], 10);
         assert_eq!(v["logical_bytes"], 8 * MIB + 20);
         assert_eq!(v["review_bytes"], 20);
         assert_eq!(v["protected_bytes"], 8 * MIB);

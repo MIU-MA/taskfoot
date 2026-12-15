@@ -1,7 +1,7 @@
 //! Metadata-only probes. No data reads, shell commands or path-based deletes.
 //! Only the two cache layouts below can produce a quarantine receipt.
 use super::ntfs::{self, Access, Node};
-use crate::contracts::{DirectoryId, Kind, ScanResult};
+use crate::contracts::{DirectoryId, Kind, ScanResult, Scope};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -10,7 +10,10 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
-use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_HIDDEN,
+    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM,
+};
 
 type Check<T> = Result<T, &'static str>;
 const PATTERNS: [(&str, &str); 2] = [(".cache/prisma", "prisma"), (".vite/deps", "vite")];
@@ -108,39 +111,30 @@ fn evidence(root: &Path, dep: &str) -> (bool, Option<String>) {
     if !safe_relative(dep) {
         return (false, None);
     }
-    let mut path = root.join(dep);
-    for _ in 0..16 {
-        if !path.pop() || !path.starts_with(root) {
-            break;
-        }
-        let Ok(d) = ntfs::root(&path) else { break };
-        if ordinary(&d.node, "package.json") {
-            for name in [
-                "npm-shrinkwrap.json",
-                "package-lock.json",
-                "pnpm-lock.yaml",
-                "yarn.lock",
-                "bun.lock",
-                "bun.lockb",
-            ] {
-                if ordinary(&d.node, name) {
-                    return (true, Some(name.into()));
-                }
-            }
-            if path == root {
-                return (true, None);
-            }
-        }
-        if path == root {
-            break;
-        }
+    // A lock above this package could describe an unrelated project. Without
+    // parsing workspace membership, only adjacent files are evidence.
+    let path = root.join(dep);
+    let Some(parent) = path.parent() else {
+        return (false, None);
+    };
+    let Ok(dir) = ntfs::root(parent) else {
+        return (false, None);
+    };
+    if !ordinary(&dir.node, "package.json") {
+        return (false, None);
     }
-    let has_manifest = root
-        .join(dep)
-        .parent()
-        .and_then(|p| ntfs::root(p).ok())
-        .is_some_and(|d| ordinary(&d.node, "package.json"));
-    (has_manifest, None)
+    let lock = [
+        "npm-shrinkwrap.json",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "bun.lock",
+        "bun.lockb",
+    ]
+    .into_iter()
+    .find(|name| ordinary(&dir.node, name))
+    .map(str::to_owned);
+    (true, lock)
 }
 
 struct Budget {
@@ -160,6 +154,18 @@ impl Budget {
         }
         self.remaining -= 1;
         Ok(())
+    }
+
+    // Share the remaining time and entries between manual review rows.
+    // The caller returns unused entries, so a quick row benefits later ones.
+    fn allot(&mut self, count: usize) -> Self {
+        let now = Instant::now();
+        let remaining = self.remaining / count;
+        self.remaining -= remaining;
+        Self {
+            deadline: now + self.deadline.saturating_duration_since(now) / count as u32,
+            remaining,
+        }
     }
 }
 
@@ -229,6 +235,22 @@ fn artifact(kind: &str, path: &str, is_dir: bool) -> bool {
     )
 }
 
+fn check_cache_object(node: &Node) -> Check<()> {
+    if node.basic.FileAttributes
+        & (FILE_ATTRIBUTE_ENCRYPTED
+            | FILE_ATTRIBUTE_HIDDEN
+            | FILE_ATTRIBUTE_READONLY
+            | FILE_ATTRIBUTE_SYSTEM)
+        != 0
+    {
+        return Err("special_attributes");
+    }
+    if node.extra_stream().map_err(|_| "streams_unverified")? {
+        return Err("named_stream");
+    }
+    Ok(())
+}
+
 fn walk(
     node: &Node,
     rel: &str,
@@ -239,6 +261,9 @@ fn walk(
 ) -> Check<()> {
     if depth > 48 {
         return Err("probe_limit");
+    }
+    if kind != "dependency" {
+        check_cache_object(node)?;
     }
     let mut items = Vec::new();
     let mut problem = None;
@@ -297,6 +322,9 @@ fn walk(
         if directory {
             walk(&child, &next, kind, manifest, budget, depth + 1)?;
         } else {
+            if kind != "dependency" {
+                check_cache_object(&child)?;
+            }
             if child.standard.NumberOfLinks != 1 {
                 return Err("shared_file");
             }
@@ -342,33 +370,77 @@ fn seal(
     })
 }
 
-fn inspect_cache(root: &Path, path: &str, kind: &str, budget: &mut Budget) -> Check<Seal> {
+fn inspect_cache(
+    root: &Path,
+    path: &str,
+    kind: &str,
+    budget: &mut Budget,
+    run_temp: Option<DirectoryId>,
+) -> Check<Seal> {
     if !safe_relative(path) {
         return Err("unverified");
     }
     let (p, name) = path.rsplit_once('/').ok_or("unverified")?;
     let parent = ntfs::root(&root.join(p)).map_err(cause)?;
     let node = parent.node.named(name, true, Access::Test).map_err(cause)?;
+    // An empty Git directory has no protected bytes. Check the ancestry
+    // before issuing a receipt and repeat the check immediately before use.
+    if run_temp.is_some_and(|base| !parent.marker_free(base)) {
+        return Err("review_changed");
+    }
     seal(parent.node.id, &node, path, kind, budget)
 }
 
 /// Only previously classified dependencies are inspected, and only under
 /// the authorized root. A missing lock is not evidence of a redundant copy.
 pub fn inspect(root: &Path, scan: &ScanResult, top: usize) -> (Review, Vec<Seal>) {
+    inspect_with_budget(root, scan, top, Budget::new())
+}
+
+fn inspect_with_budget(
+    root: &Path,
+    scan: &ScanResult,
+    top: usize,
+    mut pool: Budget,
+) -> (Review, Vec<Seal>) {
     let mut result = Review::default();
     let mut seals = Vec::new();
-    let mut budget = Budget::new();
-    for (idx, f) in scan.findings.iter().enumerate() {
-        if idx >= top.min(128) || budget.spend().is_err() {
+    let run_temp = if scan.scope == Scope::RunTemp {
+        let Ok(base) = super::directory_id(root) else {
             result.truncated = true;
-            break;
-        }
+            return (result, seals);
+        };
+        Some(base)
+    } else {
+        None
+    };
+    let limit = scan.findings.len().min(top).min(128);
+    result.truncated = scan.findings.len() > limit;
+    for (idx, f) in scan.findings[..limit].iter().enumerate() {
         let rel = &f.path;
+        let valid = (rel == "." && f.kind == Kind::Dependency) || safe_relative(rel);
+        if !valid || pool.spend().is_err() {
+            // The inventory already knows the relative location and size.
+            // Preserve that evidence even when no further opens are allowed.
+            result.truncated = true;
+            result.items.push(CheckRow {
+                path: rel.clone(),
+                kind: if f.kind == Kind::Archive {
+                    "archive"
+                } else {
+                    "dependency"
+                }
+                .into(),
+                bytes: Some(f.bytes),
+                sharing: if valid { "probe_limit" } else { "unverified" }.into(),
+                lockfile: None,
+                manifest: false,
+                basis: "hold".into(),
+            });
+            continue;
+        }
         if f.kind == Kind::Archive {
             let active = (|| {
-                if !safe_relative(rel) {
-                    return Err("unverified");
-                }
                 let (p, name) = rel.rsplit_once('/').unwrap_or(("", rel));
                 let parent = ntfs::root(&root.join(p)).map_err(cause)?;
                 let node = parent
@@ -391,10 +463,7 @@ pub fn inspect(root: &Path, scan: &ScanResult, top: usize) -> (Review, Vec<Seal>
             });
             continue;
         }
-        if rel != "." && !safe_relative(rel) {
-            result.truncated = true;
-            continue;
-        }
+        let mut budget = pool.allot(if run_temp.is_some() { 1 } else { limit - idx });
         let (manifest, lockfile) = evidence(root, rel);
         let mut caches = Vec::new();
         for (layout, kind) in PATTERNS {
@@ -403,7 +472,7 @@ pub fn inspect(root: &Path, scan: &ScanResult, top: usize) -> (Review, Vec<Seal>
             } else {
                 format!("{rel}/{layout}")
             };
-            let check = inspect_cache(root, &path, kind, &mut budget);
+            let check = inspect_cache(root, &path, kind, &mut budget, run_temp);
             if matches!(check, Err("missing")) {
                 continue;
             }
@@ -425,7 +494,8 @@ pub fn inspect(root: &Path, scan: &ScanResult, top: usize) -> (Review, Vec<Seal>
                 }
                 .into(),
             });
-            if let Ok(s) = check
+            if run_temp.is_some()
+                && let Ok(s) = check
                 && valid_receipt(&s)
             {
                 seals.push(s)
@@ -446,6 +516,7 @@ pub fn inspect(root: &Path, scan: &ScanResult, top: usize) -> (Review, Vec<Seal>
             Ok("no_conflict_observed")
         })()
         .unwrap_or_else(|w| w);
+        pool.remaining += budget.remaining;
         let basis = if lockfile.is_some() {
             "manifest_and_lock"
         } else if manifest {
@@ -552,4 +623,41 @@ pub fn apply(
         return Err("verify_destination");
     }
     Ok(if in_vault { "restored" } else { "isolated" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::Finding;
+
+    #[test]
+    fn an_exhausted_probe_keeps_every_requested_row_without_claiming_success() {
+        let mut scan = ScanResult::empty(Scope::ManualRoot);
+        for i in 0..6 {
+            scan.findings.push(Finding {
+                path: format!("sample-{i}/node_modules"),
+                kind: Kind::Dependency,
+                bytes: 100 - i,
+                modified_at: None,
+                reason: "dependency_tree".into(),
+            });
+        }
+        let mut pool = Budget::new();
+        pool.remaining = 100;
+        let mut first = pool.allot(5);
+        assert_eq!(first.remaining, 20);
+        first.remaining = 0;
+        assert_eq!(first.spend(), Err("probe_limit"));
+        assert_eq!(pool.allot(4).remaining, 20);
+        pool.deadline = Instant::now();
+        let (review, receipts) = inspect_with_budget(Path::new(""), &scan, 5, pool);
+        assert!(review.truncated && receipts.is_empty());
+        assert_eq!(review.items.len(), 5);
+        for (row, expected) in review.items.iter().zip(&scan.findings) {
+            assert_eq!(row.path, expected.path);
+            assert_eq!(row.bytes, Some(expected.bytes));
+            assert_eq!(row.sharing, "probe_limit");
+            assert_eq!(row.basis, "hold");
+        }
+    }
 }

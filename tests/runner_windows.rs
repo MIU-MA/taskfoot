@@ -131,6 +131,27 @@ fn malformed_commands_and_nonempty_dirs_are_rejected_before_launch() {
 }
 
 #[test]
+fn a_preexisting_cargo_target_blocks_launch_even_inside_the_original_work_directory() {
+    let job = spec(&["--count"]);
+    let dir = support::temp(job.run_id);
+    let work = dir.with_file_name("work");
+    fs::create_dir(&work).unwrap();
+    let initial = directory_id(&work).unwrap();
+    let target = work.join("cargo-target");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("untouched"), b"known").unwrap();
+    assert_eq!(directory_id(&work).unwrap(), initial);
+    let result = taskfoot::runner::execute_with_cargo_target(&job, &dir);
+    assert!(result.is_err(), "a pre-populated target was accepted");
+    assert_eq!(fs::read(target.join("untouched")).unwrap(), b"known");
+    assert!(fs::read_dir(&*dir).unwrap().next().is_none());
+    fs::rename(&target, dir.with_file_name("saved")).unwrap();
+    fs::create_dir(&target).unwrap();
+    assert!(taskfoot::runner::execute_with_cargo_target(&job, &dir).is_err());
+    assert!(fs::read_dir(&*dir).unwrap().next().is_none());
+}
+
+#[test]
 fn redirected_streams_and_unrelated_environment_reach_the_child() {
     // Re-enter the test under pipes without touching the test host's handles
     // or environment. Exercise all 32 exit-code bits on the same launch.

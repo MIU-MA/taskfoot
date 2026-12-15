@@ -69,6 +69,9 @@ fn retry(options: &ScanOptions, report: &Inventory) -> Option<String> {
     if options.details {
         flags.push_str(" --details");
     }
+    if options.space {
+        flags.push_str(" --space");
+    }
     let Some((exe, root)) = std::env::current_exe()
         .ok()
         .and_then(|exe| quoted(&exe))
@@ -120,6 +123,7 @@ pub fn inventory(report: &Inventory, options: &ScanOptions) -> String {
         s.skipped_entries,
         stats.elapsed_ms as f64 / 1000.
     );
+    let _ = writeln!(out, "{}", super::tool_memory(stats.tool_memory));
     let _ = writeln!(
         out,
         "目录留存    {} 文件内容，按文件身份去重",
@@ -172,6 +176,39 @@ pub fn inventory(report: &Inventory, options: &ScanOptions) -> String {
         out.push_str("归档        至少 64 MiB，可能含唯一成果，请先核对其他副本。\n");
     }
     out.push_str("复核量不等于可释放空间。未检查进程占用，请勿整体处理上层目录。\n");
+    out.push_str("删除判断    归属和用途无法由扫描证明，不能确认可安全删除的大小。\n");
+    if options.space && !report.space.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n留存排行    前 {} 处 · 含复核项，不能与下方清单相加。未分类及受保护内容请保留。",
+            report.space.len()
+        );
+        for (i, row) in report.space.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "{:>2}. {}  {}\n    复核 {} · 保护 {} · 未分类 {}",
+                i + 1,
+                size(row.logical_bytes()),
+                row.path,
+                size(row.review_bytes()),
+                size(row.protected_bytes()),
+                size(row.other_bytes())
+            );
+            if !row.warnings.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "    注意  {}",
+                    row.warnings
+                        .iter()
+                        .map(|code| scan_warning(code))
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                );
+            }
+        }
+    } else if s.other_bytes > 0 && !options.space {
+        out.push_str("查看未分类内容集中在哪些位置，可加 --space 显示全部留存的排行。\n");
+    }
 
     if report.review_groups.is_empty() {
         out.push_str("\n在已观察范围内未发现符合规则的复核项。\n");

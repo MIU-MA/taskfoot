@@ -56,7 +56,7 @@ fn start(source: Source, input: &Input, id: Uuid, owner: Uuid) -> io::Result<Val
     }
     let h = match store::begin(id, ledger::source(source).to_owned()) {
         Ok(h) => {
-            ledger::register(&h, source, owner, &input.cwd)?;
+            ledger::register(&h, source, owner, &input.cwd, false)?;
             h
         }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {

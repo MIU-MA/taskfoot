@@ -2,10 +2,9 @@ use crate::contracts::RunSpec;
 use std::{
     env,
     ffi::{OsStr, OsString},
-    fs, io,
+    io,
     os::windows::{
         ffi::OsStrExt,
-        fs::MetadataExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::Path,
@@ -14,7 +13,6 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE},
-    Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
     System::{
         Console::{
             GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
@@ -83,17 +81,27 @@ fn append_argument(line: &mut Vec<u16>, arg: &OsStr) {
     }
 }
 
-fn environment(spec: &RunSpec, temp: &Path) -> Vec<u16> {
-    let updates: [(&str, OsString); 4] = [
+fn environment(spec: &RunSpec, temp: &Path, cargo_target: bool) -> Vec<u16> {
+    let mut updates: Vec<(&str, OsString)> = vec![
         ("TEMP", temp.into()),
         ("TMP", temp.into()),
         ("TASKFOOT_RUN_ID", spec.run_id.to_string().into()),
         ("TASKFOOT_WORK_DIR", temp.with_file_name("work").into()),
     ];
+    if cargo_target {
+        updates.push((
+            "CARGO_TARGET_DIR",
+            temp.with_file_name("work").join("cargo-target").into(),
+        ));
+    }
     let mut vars: Vec<_> = env::vars_os()
         .filter(|(key, _)| !updates.iter().any(|(k, _)| key.eq_ignore_ascii_case(k)))
         .collect();
-    vars.extend(updates.map(|(k, value)| (OsString::from(k), value)));
+    vars.extend(
+        updates
+            .into_iter()
+            .map(|(k, value)| (OsString::from(k), value)),
+    );
     vars.sort_by_cached_key(|(key, _)| {
         key.to_string_lossy()
             .to_uppercase()
@@ -139,15 +147,11 @@ impl Drop for Attributes {
 pub(super) fn suspended(
     spec: &RunSpec,
     temp: &Path,
+    cargo_target: bool,
 ) -> io::Result<(OwnedHandle, OwnedHandle, Instant)> {
-    if !temp.is_absolute()
-        || fs::symlink_metadata(temp)?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || fs::read_dir(temp)?.next().is_some()
-    {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
     let mut line = command_line(spec)?;
-    let block = environment(spec, temp);
+    let _guard = crate::disk::prepare_launch(temp, cargo_target)?;
+    let block = environment(spec, temp, cargo_target);
     let mut stdio = Vec::with_capacity(3);
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;

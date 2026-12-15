@@ -23,6 +23,7 @@ struct Row {
     exit_code: Option<u32>,
     cpu_ms: Option<u64>,
     peak_commit_bytes: Option<u64>,
+    tool_memory: Option<taskfoot::memory::ToolMemory>,
     remaining: Option<usize>,
     temp: Option<Usage>,
     work: Option<Usage>,
@@ -55,6 +56,7 @@ fn row(id: Uuid) -> io::Result<Row> {
         exit_code: None,
         cpu_ms: None,
         peak_commit_bytes: None,
+        tool_memory: None,
         remaining: None,
         temp: None,
         work: None,
@@ -73,6 +75,7 @@ fn row(id: Uuid) -> io::Result<Row> {
             out.exit_code = b.exit_code;
             out.cpu_ms = b.cpu_ms;
             out.peak_commit_bytes = b.peak_commit_bytes;
+            out.tool_memory = b.tool_memory;
             out.remaining = b.remaining;
             out.temp = b.temp;
             out.work = b.work;
@@ -162,7 +165,9 @@ fn html(data: &Timeline) -> String {
         .replace('>', "\\u003e")
         .replace('\u{2028}', "\\u2028")
         .replace('\u{2029}', "\\u2029");
-    include_str!("dashboard.html").replacen("__TASKFOOT_JSON__", &json, 1)
+    include_str!("dashboard.html")
+        .replacen("__TASKFOOT_VERSION__", taskfoot::contracts::VERSION, 1)
+        .replacen("__TASKFOOT_JSON__", &json, 1)
 }
 
 pub fn run(limit: usize, out: Option<&Path>, json: bool) -> i32 {

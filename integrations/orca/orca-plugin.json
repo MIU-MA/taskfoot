@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "taskfoot",
   "name": "TaskFoot",
-  "version": "0.3.0",
+  "version": "0.3.10",
   "description": "为选定的本地 Windows 终端 Agent 创建专属目录，在状态变为完成时记录资源账单。",
   "engines": {
     "orca": ">=1.4.309"

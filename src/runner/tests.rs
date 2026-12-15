@@ -18,7 +18,7 @@ fn assignment_failure_executes_once_and_preserves_exit_and_files() {
             .map(Into::into)
             .into(),
     };
-    let (obs, _) = execute_with(&spec, &temp, |_, root| {
+    let (obs, _) = execute_with(&spec, &temp, false, |_, root| {
         // A real failing call on the suspended root, only in the test build.
         unsafe { AssignProcessToJobObject(std::ptr::null_mut(), root.as_raw_handle()) != 0 }
     })

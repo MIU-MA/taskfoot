@@ -2,13 +2,58 @@
 //! First build the release CLI, then run this example with --release.
 use serde_json::Value;
 use std::{
-    env, fs, io,
+    env, fs,
+    io::{self, Read},
+    os::windows::io::AsRawHandle,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    thread,
     time::Instant,
 };
 use taskfoot::{contracts::DirectoryId, disk::directory_id};
 use uuid::Uuid;
+use windows_sys::Win32::{
+    Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+    System::{
+        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        Threading::WaitForSingleObject,
+    },
+};
+
+// Sample the exact child handle, with its output drained concurrently. This
+// independent measurement works even with versions predating tool_memory.
+fn measured(cmd: &mut Command) -> io::Result<(std::process::ExitStatus, Vec<u8>, usize, usize)> {
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut pipe = child.stdout.take().unwrap();
+    let reader = thread::spawn(move || -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    });
+    let mut mem = PROCESS_MEMORY_COUNTERS::default();
+    let (mut ws, mut commit) = (0, 0);
+    loop {
+        // SAFETY: child owns the handle. Do not query unrelated processes.
+        if unsafe {
+            GetProcessMemoryInfo(
+                child.as_raw_handle(),
+                &mut mem,
+                size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            )
+        } != 0
+        {
+            ws = ws.max(mem.PeakWorkingSetSize);
+            commit = commit.max(mem.PeakPagefileUsage);
+        }
+        match unsafe { WaitForSingleObject(child.as_raw_handle(), 1) } {
+            WAIT_OBJECT_0 => break,
+            WAIT_TIMEOUT => continue,
+            _ => return Err(io::Error::last_os_error()),
+        }
+    }
+    let status = child.wait()?;
+    Ok((status, reader.join().expect("reader panicked")?, ws, commit))
+}
 
 const MIB: u64 = 1024 * 1024;
 
@@ -55,26 +100,39 @@ impl Fixture {
     }
     fn measure(&self, cli: &Path, label: &str, flags: &[&str], full: bool) -> io::Result<()> {
         let start = Instant::now();
-        let out = Command::new(cli)
-            .args(["scan", "--root"])
-            .arg(&self.root)
-            .args(["--json", "--top", "1"])
-            .args(flags)
-            .env("LOCALAPPDATA", &self.root)
-            .stdin(Stdio::null())
-            .output()?;
+        let (status, stdout, ws, commit) = measured(
+            Command::new(cli)
+                .args(["scan", "--root"])
+                .arg(&self.root)
+                .args(["--json", "--top", "1"])
+                .args(flags)
+                .env("LOCALAPPDATA", &self.root)
+                .stdin(Stdio::null()),
+        )?;
         let elapsed = start.elapsed().as_secs_f64() * 1000.;
-        let result: Value = serde_json::from_slice(&out.stdout)?;
+        let result: Value = serde_json::from_slice(&stdout)?;
         assert_eq!(result["attribution"], "unknown");
         let stats = &result["stats"];
+        let mib = |n| {
+            if n == 0 {
+                "unknown".to_owned()
+            } else {
+                format!("{:.2}", n as f64 / MIB as f64)
+            }
+        };
         println!(
-            "{label}  wall_ms={elapsed:.2}  entries={}  workers={}  review_bytes={}  warnings={}",
-            stats["entries_seen"], stats["workers"], result["review_bytes"], result["warnings"]
+            "{label}  wall_ms={elapsed:.2}  entries={}  workers={}  review_bytes={}  warnings={}  peak_ws_MiB={}  peak_commit_MiB={}",
+            stats["entries_seen"],
+            stats["workers"],
+            result["review_bytes"],
+            result["warnings"],
+            mib(ws),
+            mib(commit)
         );
         // A machine that finishes the whole tree within a second is also
         // correct. Still check every byte and entry when it does.
-        if full || (label == "one-second" && out.status.success()) {
-            assert_eq!(out.status.code(), Some(0));
+        if full || (label == "one-second" && status.success()) {
+            assert_eq!(status.code(), Some(0));
             assert_eq!(result["complete"], true);
             assert_eq!(result["review_bytes"], self.files * 128 + 64 * MIB);
             assert_eq!(result["protected_bytes"], 64 * MIB);
@@ -84,7 +142,7 @@ impl Fixture {
                 assert_eq!(stats["entries_seen"], self.entries);
             }
         } else {
-            assert_eq!(out.status.code(), Some(4));
+            assert_eq!(status.code(), Some(4));
             assert_eq!(result["complete"], false);
             let codes = result["warnings"].as_array().unwrap();
             assert!(codes.iter().any(|x| x == "scan_limit"));
@@ -122,7 +180,7 @@ fn main() -> io::Result<()> {
             large = true
         } else if arg == "--baseline" {
             baseline = Some(PathBuf::from(
-                args.next().expect("supply v0.1 taskfoot.exe"),
+                args.next().expect("supply the baseline taskfoot.exe"),
             ))
         } else {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -141,7 +199,14 @@ fn main() -> io::Result<()> {
     if large {
         tree.measure(&cli, "default", &[], false)?;
         tree.measure(&cli, "one-second", &["--max-seconds", "1", "--deep"], false)?;
+        if let Some(old) = &baseline {
+            tree.measure(old, "baseline-deep", &["--deep"], true)?;
+        }
         tree.measure(&cli, "deep", &["--deep"], true)?;
+        if let Some(old) = &baseline {
+            tree.measure(&cli, "deep-repeat", &["--deep"], true)?;
+            tree.measure(old, "baseline-repeat", &["--deep"], true)?;
+        }
     } else {
         for round in 1..=3 {
             if let Some(old) = &baseline

@@ -13,7 +13,7 @@ pub enum Action {
     Vault,
     Timeline(usize, Option<PathBuf>),
     Manage(Uuid, Manage),
-    Run(String, RunSpec),
+    Run(String, RunSpec, bool),
     History(Uuid, bool),
 }
 
@@ -35,16 +35,18 @@ pub struct ScanOptions {
     pub top: usize,
     pub budget: Budget,
     pub details: bool,
+    pub space: bool,
 }
 
 fn scan(args: Vec<OsString>) -> Option<(Action, bool)> {
     let mut iter = args.into_iter();
     let (mut root, mut top, mut entries, mut seconds) = (None, None, None, None);
-    let (mut deep, mut details, mut json) = (false, false, false);
+    let (mut deep, mut details, mut space, mut json) = (false, false, false, false);
     while let Some(flag) = iter.next() {
         match flag.to_str()? {
             "--deep" if !deep => deep = true,
             "--details" if !details => details = true,
+            "--space" if !space => space = true,
             "--json" if !json => json = true,
             "--root" if root.is_none() => {
                 let path = iter.next()?;
@@ -85,6 +87,7 @@ fn scan(args: Vec<OsString>) -> Option<(Action, bool)> {
             top: top.unwrap_or(10),
             budget,
             details,
+            space,
         }),
         json,
     ))
@@ -122,34 +125,40 @@ pub fn parse(mut args: Vec<OsString>) -> Option<(Action, bool)> {
     }
     if command == "run" {
         let mut iter = args.into_iter();
-        let label = match iter.next()?.to_str()? {
-            "--" => String::from("未命名"),
-            "--label" => {
-                let text = iter.next()?.into_string().ok()?;
-                if iter.next()? != "--"
-                    || text.trim().is_empty()
-                    || text.len() > 256
-                    || text.contains(['\\', '/', ':'])
-                    || text.chars().any(char::is_control)
-                {
-                    return None;
+        let mut label = None;
+        let mut cargo_target = false;
+        loop {
+            match iter.next()?.to_str()? {
+                "--" => break,
+                "--cargo-target" if !cargo_target => cargo_target = true,
+                "--label" if label.is_none() => {
+                    let text = iter.next()?.into_string().ok()?;
+                    if text.trim().is_empty()
+                        || text.starts_with("--")
+                        || text.len() > 256
+                        || text.contains(['\\', '/', ':'])
+                        || text.chars().any(char::is_control)
+                    {
+                        return None;
+                    }
+                    label = Some(text);
                 }
-                text
+                _ => return None,
             }
-            _ => return None,
-        };
+        }
         let exe = iter.next()?;
         if exe.is_empty() {
             return None;
         }
         return Some((
             Action::Run(
-                label,
+                label.unwrap_or_else(|| "未命名".into()),
                 RunSpec {
                     run_id: Uuid::new_v4(),
                     exe,
                     args: iter.collect(),
                 },
+                cargo_target,
             ),
             false,
         ));

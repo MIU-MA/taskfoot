@@ -2,6 +2,20 @@ use serde_json::Value;
 use std::process::Command;
 
 #[test]
+fn display_version_is_consistent_with_the_package_and_cli_help() {
+    let bin = env!("CARGO_BIN_EXE_taskfoot");
+    let version = Command::new(bin).arg("--version").output().unwrap();
+    let help = Command::new(bin).arg("--help").output().unwrap();
+    let displayed = format!("TaskFoot {}", taskfoot::contracts::VERSION);
+    assert!(version.status.success() && help.status.success());
+    assert_eq!(String::from_utf8(version.stdout).unwrap().trim(), displayed);
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(
+        help.starts_with(&displayed) && help.contains("--space") && help.contains("--cargo-target")
+    );
+}
+
+#[test]
 fn rejected_input_is_private_json() {
     for args in [
         vec!["show", r"..\synthetic-secret", "--json"],

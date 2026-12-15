@@ -34,16 +34,26 @@ use windows_sys::Win32::{
 /// Returns (observation, root elapsed_ms). The caller supplies a fresh, empty
 /// temp directory. An error does not imply the command is safe to retry.
 pub fn execute(spec: &RunSpec, temp_dir: &Path) -> io::Result<(RunObservation, u64)> {
-    execute_with(spec, temp_dir, Job::assign)
+    execute_with(spec, temp_dir, false, Job::assign)
+}
+
+/// Opt-in per-run Cargo target. Requires fresh empty tmp and sibling work
+/// directories. Creates work/cargo-target without reusing an existing path.
+pub fn execute_with_cargo_target(
+    spec: &RunSpec,
+    temp_dir: &Path,
+) -> io::Result<(RunObservation, u64)> {
+    execute_with(spec, temp_dir, true, Job::assign)
 }
 
 fn execute_with(
     spec: &RunSpec,
     temp_dir: &Path,
+    cargo_target: bool,
     assign: fn(&Job, &OwnedHandle) -> bool,
 ) -> io::Result<(RunObservation, u64)> {
     let job = Job::new();
-    let (process, primary, started) = launch::suspended(spec, temp_dir)?;
+    let (process, primary, started) = launch::suspended(spec, temp_dir, cargo_target)?;
     let job = job.filter(|job| assign(job, &process));
     // SAFETY: these are the owned primary thread and process handles from
     // CreateProcessW. There is exactly one resume, even if assignment failed.

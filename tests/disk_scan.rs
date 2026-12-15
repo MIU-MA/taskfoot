@@ -1,3 +1,5 @@
+#[path = "support/junction.rs"]
+mod junction;
 use std::{
     fs::{self, File},
     path::{Path, PathBuf},
@@ -329,15 +331,6 @@ fn rejects_ambiguous_roots_and_streams() {
 
 #[test]
 fn junction_cannot_escape_or_be_a_root_ancestor() {
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-    use windows_sys::Win32::{
-        Foundation::GENERIC_WRITE,
-        Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT},
-        System::{
-            IO::DeviceIoControl, Ioctl::FSCTL_SET_REPARSE_POINT,
-            SystemServices::IO_REPARSE_TAG_MOUNT_POINT,
-        },
-    };
     let mut t = Tree::new();
     let outside = t.dir("outside");
     t.dir("outside/child");
@@ -349,49 +342,7 @@ fn junction_cannot_escape_or_be_a_root_ancestor() {
     t.files.push(sentinel);
     t.file("inside", 9);
     let junction = t.dir("中文 样本/link");
-    // Construct a mount-point reparse buffer without a shell or symlink privilege.
-    let target = outside.to_str().unwrap();
-    let substitute: Vec<u16> = format!(r"\??\{target}").encode_utf16().collect();
-    let print: Vec<u16> = target.encode_utf16().collect();
-    let sub_bytes = (substitute.len() * 2) as u16;
-    let print_bytes = (print.len() * 2) as u16;
-    let mut data = IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes().to_vec();
-    for value in [
-        12 + sub_bytes + print_bytes,
-        0,
-        0,
-        sub_bytes,
-        sub_bytes + 2,
-        print_bytes,
-    ]
-    .into_iter()
-    .chain(substitute)
-    .chain([0])
-    .chain(print)
-    .chain([0])
-    {
-        data.extend(value.to_le_bytes());
-    }
-    let handle = File::options()
-        .access_mode(GENERIC_WRITE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(&junction)
-        .unwrap();
-    let mut returned = 0;
-    let ok = unsafe {
-        DeviceIoControl(
-            handle.as_raw_handle(),
-            FSCTL_SET_REPARSE_POINT,
-            data.as_ptr().cast(),
-            data.len() as u32,
-            std::ptr::null_mut(),
-            0,
-            &mut returned,
-            std::ptr::null_mut(),
-        )
-    };
-    assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
-    drop(handle);
+    junction::link(&t.base, &junction, &outside);
     let s = t.scan();
     println!("{}", serde_json::to_string(&s).unwrap());
     assert!(!s.complete);

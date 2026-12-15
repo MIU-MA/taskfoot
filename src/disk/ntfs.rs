@@ -14,7 +14,8 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_NO_MORE_FILES, HANDLE, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, UNICODE_STRING,
+        ERROR_HANDLE_EOF, ERROR_NO_MORE_FILES, GetLastError, HANDLE, OBJ_CASE_INSENSITIVE,
+        RtlNtStatusToDosError, SetLastError, UNICODE_STRING,
     },
     Storage::FileSystem::*,
     System::{IO::IO_STATUS_BLOCK, SystemInformation::GetSystemWindowsDirectoryW},
@@ -227,6 +228,46 @@ impl Node {
         let now = info!(self.handle, FileBasicInfo, FILE_BASIC_INFO);
         Ok(now.ChangeTime != self.basic.ChangeTime
             || now.FileAttributes != self.basic.FileAttributes)
+    }
+
+    /// A movable object must have no extra NTFS data streams. One unnamed
+    /// data stream on a file or no stream on a directory is sufficient.
+    /// Any second record is a hold; never read or record stream contents.
+    pub(super) fn extra_stream(&self) -> io::Result<bool> {
+        let mut data = [0u64; 128];
+        // SAFETY: live handle, aligned buffer and exact length. On success
+        // Windows can set ERROR_HANDLE_EOF for a streamless directory.
+        let (ok, code) = unsafe {
+            SetLastError(0);
+            let ok = GetFileInformationByHandleEx(
+                self.handle.as_raw_handle(),
+                FileStreamInfo,
+                data.as_mut_ptr().cast(),
+                size_of_val(&data) as u32,
+            );
+            (ok, GetLastError())
+        };
+        if code == ERROR_HANDLE_EOF && self.standard.Directory && data[0] == 0 {
+            return Ok(false);
+        }
+        if ok == 0 {
+            return Err(io::Error::from_raw_os_error(code as i32));
+        }
+        // SAFETY: the fixed header fits in the initialized u64 array.
+        let first = unsafe { &*data.as_ptr().cast::<FILE_STREAM_INFO>() };
+        if first.NextEntryOffset != 0 {
+            return Ok(true);
+        }
+        let start = offset_of!(FILE_STREAM_INFO, StreamName);
+        let bytes = first.StreamNameLength as usize;
+        if bytes == 0 || !bytes.is_multiple_of(2) || start + bytes > size_of_val(&data) {
+            return Err(invalid());
+        }
+        // SAFETY: the bounded UTF-16 tail remains inside the aligned buffer.
+        let name = unsafe {
+            std::slice::from_raw_parts(data.as_ptr().byte_add(start).cast::<u16>(), bytes / 2)
+        };
+        Ok(!name.iter().copied().eq("::$DATA".encode_utf16()))
     }
 
     /// Source is the exact directory opened with Access::Rename. The caller

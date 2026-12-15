@@ -2,13 +2,16 @@ use serde::{Deserialize, Serialize};
 use std::{ffi::OsString, time::Duration};
 use uuid::Uuid;
 
-pub const HELP: &str = concat!(
-    "TaskFoot ",
-    env!("CARGO_PKG_VERSION"),
-    " · Windows 本地任务盘点
-  taskfoot scan --root <dir> [--deep] [--top N] [--details] [--json]
+pub const VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR"),
+    env!("CARGO_PKG_VERSION_PATCH")
+);
+pub const HELP: &str = " · Windows 本地任务盘点
+  taskfoot scan --root <dir> [--deep] [--top N] [--space] [--details] [--json]
                 [--max-entries N] [--max-seconds N]
-  taskfoot run [--label <name>] -- <exe> [args…]
+  taskfoot run [--label <name>] [--cargo-target] -- <exe> [args…]
   taskfoot show <run-id> [--json]
   taskfoot verify <run-id> [--json]
   taskfoot review --root <dir> [--top 1..128] [--json]
@@ -25,10 +28,11 @@ review 检查 Git、缓存特征和文件共享冲突，只读。plan 预览每�
 history 显示最近 30 条记录。dashboard 导出离线图表，默认 100 条，不覆盖已有文件。
 隔离仅限 run 自建目录下通过复核的缓存，同卷移动不释放空间。vault 列出已隔离目录。
 scan 按顶层目录汇总，根下归档单列。默认前 10 处，--top 0 仅看摘要，--details 另列单项和保护明细。
+--space 另列所有文件的留存排行，含未分类及受保护内容，不能据此删除。
+run --cargo-target 仅为这次运行设置 CARGO_TARGET_DIR 到独立工作目录，可能触发重编译。
 默认最多 20 万项或 30 秒，--deep 最多 100 万项或 120 秒。自定义上限为 100 万项和 300 秒。
 仅观察指定目录或任务专用 TEMP/TMP。复核量不等于可释放空间。
-run 直接启动程序，脚本请显式指定解释器。任务记录与临时文件会保留，请定期人工复核。"
-);
+run 直接启动程序，脚本请显式指定解释器。任务记录与临时文件会保留，请定期人工复核。";
 
 #[derive(Clone, Copy, Debug)]
 pub struct Budget {

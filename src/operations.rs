@@ -18,28 +18,92 @@ use taskfoot::{
 use uuid::Uuid;
 
 pub fn review(root: &Path, top: usize, json: bool) -> i32 {
-    let Ok(data) = disk::inventory(root, Budget::DEEP) else {
+    let Ok(mut data) = disk::inventory(root, Budget::DEEP) else {
         return failure(json, 2, "invalid_root", "请指定可读取的本地 NTFS 普通目录");
     };
     let git = git_check::inspect(root);
     let (review, _) = safety::inspect(root, &data.scan, top);
+    data.stats.tool_memory = taskfoot::memory::ToolMemory::current();
     let complete = data.scan.complete
         && !review.truncated
         && git.state != git_check::State::Unknown
         && review.items.iter().all(|row| {
             matches!(
                 row.sharing.as_str(),
-                "no_conflict_observed" | "in_use" | "shared_file" | "unexpected_entry"
+                "no_conflict_observed"
+                    | "in_use"
+                    | "shared_file"
+                    | "unexpected_entry"
+                    | "named_stream"
+                    | "special_attributes"
             )
         });
+    // A readable lock is a hint only. No manual path can be certified safe
+    // to remove based on name, age or a negative sharing probe.
+    let mut reasons = vec!["unknown_origin"];
+    if !complete {
+        reasons.push("incomplete_review");
+    }
+    if git.holds() {
+        reasons.push(if git.state == git_check::State::Dirty {
+            "git_dirty"
+        } else {
+            "git_unknown"
+        });
+    }
+    if !data.scan.protections.is_empty() {
+        reasons.push("protected_present");
+    }
+    if data.scan.warnings.iter().any(|w| w == "project_detected") {
+        reasons.push("project_detected");
+    }
+    if data.scan.other_bytes > 0 {
+        reasons.push("unknown_contents");
+    }
+    if data.stats.archive_count > 0 {
+        reasons.push("unique_archive_possible");
+    }
+    if review
+        .items
+        .iter()
+        .any(|r| r.sharing != "no_conflict_observed")
+    {
+        reasons.push("reference_unresolved");
+    }
+    if review.items.iter().any(|r| r.sharing == "probe_limit") {
+        reasons.push("probe_limit");
+    }
+    if review
+        .items
+        .iter()
+        .any(|r| r.kind == "dependency" && r.lockfile.is_none())
+    {
+        reasons.push("rebuild_unknown");
+    }
+    let hold = reasons.len() > 1;
+    let deletion = json!({"scope":"whole_root","status":if hold {"hold"}else{"not_proven"},"permanent_delete_supported":false,
+        "safe_bytes":null,"reasons":reasons});
     if json {
         println!(
             "{}",
-            json!({"schema_version":1,"scope":"manual_root","attribution":"unknown","read_only":true,"complete":complete,"git":git,"scan":ledger::Usage::from(&data.scan),"checks":review,"stats":data.stats})
+            json!({"schema_version":1,"scope":"manual_root","attribution":"unknown","read_only":true,"complete":complete,"git":git,"scan":ledger::Usage::from(&data.scan),"checks":review,"stats":data.stats,"deletion":deletion})
         );
     } else {
         println!(
-            "范围        指定目录 · 归属未知 · 只读复核 · {}\nGit         {}\n复核项      {}，已计入的缓存不重复相加\n{}",
+            "整目录删除  {} · 可安全删除的大小未知\n依据        {}",
+            if hold {
+                "暂缓处理"
+            } else {
+                "无法确认可安全删除"
+            },
+            reasons
+                .iter()
+                .map(|key| ledger::explain(key))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        );
+        println!(
+            "范围        指定目录 · 归属未知 · 只读复核 · {}\nGit         {}\n复核项      {}，下列 {} / {} 项按单项大小排名，缓存不重复相加\n{}",
             if complete {
                 "计量完整"
             } else {
@@ -47,8 +111,14 @@ pub fn review(root: &Path, top: usize, json: bool) -> i32 {
             },
             git.summary(),
             size(data.scan.review_bytes),
+            top.min(data.stats.finding_count),
+            data.stats.finding_count,
             ledger::checks_text(&review)
         );
+        if reasons.contains(&"probe_limit") {
+            println!("下一步      如需单独核实，请选中某一项的可信项目根再运行 review --top 1。");
+        }
+        println!("{}", crate::report::tool_memory(data.stats.tool_memory));
         for warning in &data.scan.warnings {
             println!("注意        {}", ledger::explain(warning));
         }
@@ -335,6 +405,17 @@ pub fn manage(id: Uuid, request: Manage, json: bool) -> i32 {
         }
         if checks.items.iter().any(|row| row.sharing == "in_use") {
             return Err("in_use");
+        }
+        for reason in [
+            "named_stream",
+            "streams_unverified",
+            "special_attributes",
+            "review_changed",
+            "unexpected_entry",
+        ] {
+            if checks.items.iter().any(|row| row.sharing == reason) {
+                return Err(reason);
+            }
         }
         if checks
             .items

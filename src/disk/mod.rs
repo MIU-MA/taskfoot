@@ -4,7 +4,7 @@ mod rules;
 pub mod safety;
 
 use crate::contracts::*;
-pub use inventory::{Inventory, ReviewGroup, ScanStats};
+pub use inventory::{Inventory, ReviewGroup, ScanStats, SpaceRow};
 use ntfs::{Entry as Item, Node};
 use rules::Group;
 use std::{
@@ -28,6 +28,44 @@ pub fn directory_id(root: &Path) -> io::Result<DirectoryId> {
     Ok(ntfs::root(root)?.node.id)
 }
 
+/// Keep the validated paths pinned only through suspended process creation.
+/// Never reuse an existing Cargo target, including an empty directory or link.
+pub(crate) struct LaunchGuard {
+    _temp: ntfs::Root,
+    _target: Option<ntfs::Root>,
+}
+
+pub(crate) fn prepare_launch(temp: &Path, cargo_target: bool) -> io::Result<LaunchGuard> {
+    fn empty(path: &Path) -> io::Result<ntfs::Root> {
+        let root = ntfs::root(path)?;
+        let mut vacant = true;
+        root.node.entries(|_| {
+            vacant = false;
+            false
+        })?;
+        if !vacant {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(root)
+    }
+    if !temp.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let tmp = empty(temp)?;
+    let target = if cargo_target {
+        let work = empty(&temp.with_file_name("work"))?;
+        let path = work.path.join("cargo-target");
+        std::fs::create_dir(&path)?;
+        Some(empty(&path)?)
+    } else {
+        None
+    };
+    Ok(LaunchGuard {
+        _temp: tmp,
+        _target: target,
+    })
+}
+
 /// Export only to a new plain file beneath a pinned local directory.
 pub fn write_new(path: &Path, data: &[u8]) -> io::Result<()> {
     use std::io::Write;
@@ -48,21 +86,31 @@ pub fn write_new(path: &Path, data: &[u8]) -> io::Result<()> {
 
 /// Keep run and verify on the same traversal policy and v1 history format.
 pub fn scan(root: &Path, budget: Budget) -> io::Result<ScanResult> {
-    Ok(walk(root, budget, 1)?.0)
+    Ok(walk(root, budget, 1, 0)?.0)
 }
 
 /// One handle-validated scan, one budget, one identity table. Never reopen
 /// children by concatenating absolute paths or sum separate scan results.
 pub fn inventory(root: &Path, budget: Budget) -> io::Result<Inventory> {
+    inventory_with_space(root, budget, 0)
+}
+
+/// Optionally rank all top-level locations in the same identity pass.
+pub fn inventory_with_space(
+    root: &Path,
+    budget: Budget,
+    space_top: usize,
+) -> io::Result<Inventory> {
     let started = Instant::now();
     let threads = thread::available_parallelism()
         .map_or(1, usize::from)
         .min(4);
-    let (result, coverage) = walk(root, budget, threads)?;
+    let (result, coverage) = walk(root, budget, threads, space_top)?;
     Ok(Inventory::new(result, coverage, budget, started))
 }
 
 struct Coverage {
+    space: Vec<SpaceRow>,
     totals: Notes,
     branches: HashMap<String, Notes>,
     root_dependency: bool,
@@ -72,6 +120,7 @@ struct Coverage {
 
 #[derive(Default)]
 struct Notes {
+    branch: u32,
     warnings: BTreeSet<&'static str>,
     skips: BTreeMap<&'static str, u64>,
     shared: bool,
@@ -123,25 +172,67 @@ struct Frame {
 }
 
 struct File {
-    group: Group,
+    group: u32,
+    branch: u32,
     bytes: u64,
     modified: i64,
     links: u32,
+}
+
+// Every checked child is constrained to the root volume. Keep all 128 file-ID
+// bits but only one copy of each classification path. Independent buckets
+// avoid reallocating the entire identity table at once during growth.
+#[derive(Default)]
+struct Index {
+    buckets: [HashMap<[u8; 16], File>; 32],
+    classes: Classes,
+}
+
+#[derive(Default)]
+struct Classes {
+    groups: Vec<Group>,
+    labels: HashMap<Group, u32>,
+}
+
+impl Classes {
+    fn intern(&mut self, group: Group) -> u32 {
+        // Repeated files in one directory often have the same classification.
+        if self.groups.last() == Some(&group) {
+            return (self.groups.len() - 1) as u32;
+        }
+        match self.labels.entry(group) {
+            Entry::Occupied(slot) => *slot.get(),
+            Entry::Vacant(slot) => {
+                let key = self.groups.len() as u32;
+                self.groups.push(slot.key().clone());
+                slot.insert(key);
+                key
+            }
+        }
+    }
 }
 
 struct Scan {
     start: Instant,
     budget: Budget,
     remaining: AtomicUsize,
-    files: Mutex<HashMap<DirectoryId, File>>,
+    files: Mutex<Index>,
 }
 
-fn walk(root: &Path, budget: Budget, max_workers: usize) -> io::Result<(ScanResult, Coverage)> {
+fn walk(
+    root: &Path,
+    budget: Budget,
+    max_workers: usize,
+    space_top: usize,
+) -> io::Result<(ScanResult, Coverage)> {
+    if budget.max_entries > u32::MAX as usize / 2 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let state = Scan {
         start: Instant::now(),
         budget,
         remaining: AtomicUsize::new(budget.max_entries),
-        files: Mutex::new(HashMap::new()),
+        files: Mutex::new(Index::default()),
     };
     let root = ntfs::root(root)?;
     let mut totals = Notes::default();
@@ -164,13 +255,17 @@ fn walk(root: &Path, budget: Budget, max_workers: usize) -> io::Result<(ScanResu
         let mut global = Notes::default();
         let mut branches = Vec::new();
         while !state.expired(&mut global) {
-            let Some(item) = frame.entries.as_slice().get(next.fetch_add(1, Relaxed)) else {
+            let branch = next.fetch_add(1, Relaxed);
+            let Some(item) = frame.entries.as_slice().get(branch) else {
                 break;
             };
-            let mut local = Notes::default();
+            let mut local = Notes {
+                branch: branch as u32,
+                ..Notes::default()
+            };
             state.branch(&frame, item, &mut local);
             global.merge(&local);
-            if local.has_candidate
+            if (local.has_candidate || space_top > 0)
                 && (local.shared || !local.warnings.is_empty())
                 && item.attrs & FILE_ATTRIBUTE_DIRECTORY != 0
             {
@@ -201,16 +296,16 @@ fn walk(root: &Path, budget: Budget, max_workers: usize) -> io::Result<(ScanResu
         }
     });
     check_change(&frame.dir, &mut totals);
-    drop(frame);
     let entries = budget.max_entries - state.remaining.load(Relaxed);
-    let coverage = Coverage {
+    let mut coverage = Coverage {
+        space: Vec::new(),
         totals,
         branches,
         root_dependency,
         entries,
         workers,
     };
-    let result = state.finish(&coverage.totals)?;
+    let result = state.finish(&mut coverage, frame.entries.as_slice(), space_top)?;
     Ok((result, coverage))
 }
 
@@ -349,16 +444,20 @@ impl Scan {
         notes.has_candidate |=
             links == 1 && matches!(group, Group::Dependency(_) | Group::Archive(_));
         // No filesystem access is performed under this lock.
-        let mut files = self.files.lock().expect("identity table poisoned");
-        match files.entry(node.id) {
+        let mut index = self.files.lock().expect("identity table poisoned");
+        let key = node.id.file_id;
+        let bucket = key[0] as usize % index.buckets.len();
+        let Index { buckets, classes } = &mut *index;
+        match buckets[bucket].entry(key) {
             Entry::Vacant(v) => {
-                let group = if links > 1 {
-                    Group::protected(parent, "shared_file")
+                let tag = if links > 1 {
+                    classes.intern(Group::protected(parent, "shared_file"))
                 } else {
-                    group
+                    classes.intern(group)
                 };
                 v.insert(File {
-                    group,
+                    group: tag,
+                    branch: notes.branch,
                     bytes,
                     modified,
                     links,
@@ -369,9 +468,13 @@ impl Scan {
                 notes.shared = true;
                 // Choose a stable parent for a shared object, independent
                 // of the order in which workers observe its names.
-                if !matches!(&first.group,Group::Protected(path,"shared_file") if path.as_ref()<=parent)
+                let prev = &classes.groups[first.group as usize];
+                if !matches!(prev,Group::Protected(path,"shared_file") if (path.as_ref(),first.branch)<=(parent,notes.branch))
                 {
-                    first.group = Group::protected(parent, "shared_file");
+                    // Even a concurrent rename observed twice with only
+                    // one link must never be published for review.
+                    first.group = classes.intern(Group::protected(parent, "shared_file"));
+                    first.branch = notes.branch;
                 }
                 if first.links != links
                     || links == 1
@@ -385,23 +488,49 @@ impl Scan {
         }
     }
 
-    fn finish(self, notes: &Notes) -> io::Result<ScanResult> {
+    fn finish(
+        self,
+        coverage: &mut Coverage,
+        root: &[Item],
+        space_top: usize,
+    ) -> io::Result<ScanResult> {
+        let notes = &coverage.totals;
         let mut result = ScanResult::empty(Scope::ManualRoot);
         result.complete = notes.complete();
         result.warnings = notes.warnings.iter().map(|w| w.to_string()).collect();
         result.skipped_entries = notes.skips.values().sum();
-        let files = self.files.into_inner().expect("identity table poisoned");
-        let mut groups = HashMap::new();
-        for file in files.into_values() {
+        let Index {
+            buckets,
+            classes:
+                Classes {
+                    groups: labels,
+                    labels: lookup,
+                },
+        } = self.files.into_inner().expect("identity table poisoned");
+        drop(lookup);
+        let mut space = if space_top > 0 {
+            vec![inventory::Location::default(); root.len()]
+        } else {
+            vec![]
+        };
+        let mut groups = vec![None::<(u64, i64)>; labels.len()];
+        for file in buckets.into_iter().flat_map(HashMap::into_values) {
             result.logical_bytes = result
                 .logical_bytes
                 .checked_add(file.bytes)
                 .ok_or(io::ErrorKind::InvalidData)?;
-            let (bytes, modified) = groups.entry(file.group).or_insert((0, file.modified));
+            if let Some(location) = space.get_mut(file.branch as usize) {
+                location.add(&labels[file.group as usize], file.bytes);
+            }
+            let (bytes, modified) = groups[file.group as usize].get_or_insert((0, file.modified));
             *bytes += file.bytes;
             *modified = file.modified.max(*modified);
         }
-        for (group, (bytes, modified)) in groups {
+        coverage.space = inventory::rank(space, root, space_top, &coverage.branches);
+        for (group, summary) in labels.into_iter().zip(groups) {
+            let Some((bytes, modified)) = summary else {
+                continue;
+            };
             match group {
                 Group::Other => result.other_bytes += bytes,
                 Group::Protected(path, reason) => {

@@ -117,6 +117,17 @@ pub(crate) fn size(n: u64) -> String {
         format!("{:.2} {unit}", n as f64 / k as f64)
     }
 }
+pub fn tool_memory(m: Option<taskfoot::memory::ToolMemory>) -> String {
+    match m {
+        Some(v) => format!(
+            "TaskFoot    自身峰值工作集 {} · 峰值提交 {}（不含子进程）",
+            size(v.peak_working_set_bytes),
+            size(v.peak_commit_bytes)
+        ),
+        None => "TaskFoot    自身内存读数未知".into(),
+    }
+}
+
 pub fn explain(code: &str) -> &str {
     match code {
         "unknown_processes" => "作业内进程状态未知",
