@@ -213,6 +213,10 @@ fn run(label: String, spec: RunSpec, options: cli::RunOptions) -> i32 {
                 " · 私有提交持续增长，请排查"
             } else if summary.rising_floor_at_end > 0 {
                 " · 内存低位抬升，请排查"
+            } else if summary.slow_rise_at_end > 0 {
+                " · 私有提交缓慢抬升，建议复查"
+            } else if summary.high_plateau_at_end > 0 {
+                " · 私有提交增长后高位趋稳"
             } else if summary.growth_before_exit {
                 " · 有进程在离开作业前出现内存增长"
             } else if !trace.complete() {

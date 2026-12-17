@@ -7,6 +7,8 @@
 //! --resource-case exit|release|stable|growth|scratch creates a short-lived child
 //! inside the caller's Job. Run with taskfoot run --watch 12 to observe it.
 //! For a longer comparison use --watch 90 with staircase and cycles.
+//! --watch 18 with plateau or recover distinguishes retained and returned growth.
+//! --watch 230 with trickle or pulse compares a slow rise to periodic reuse.
 
 use std::{
     env, fs,
@@ -81,7 +83,17 @@ fn resource_case(temp: &Path, case: &str, child: bool) -> io::Result<()> {
     use std::time::Instant;
     require(matches!(
         case,
-        "exit" | "release" | "stable" | "growth" | "scratch" | "staircase" | "cycles"
+        "exit"
+            | "release"
+            | "stable"
+            | "growth"
+            | "scratch"
+            | "staircase"
+            | "cycles"
+            | "plateau"
+            | "recover"
+            | "trickle"
+            | "pulse"
     ))?;
     if !child {
         let mut workload = Command::new(env::current_exe()?)
@@ -109,6 +121,23 @@ fn resource_case(temp: &Path, case: &str, child: bool) -> io::Result<()> {
     println!("ready");
     io::stdout().flush()?;
     let at = |seconds| thread::sleep(Duration::from_secs(seconds).saturating_sub(start.elapsed()));
+    if matches!(case, "trickle" | "pulse") {
+        for i in 0..27 {
+            at(3 + 8 * i);
+            if case == "trickle" {
+                memory.push(vec![3_u8; M / 4]);
+            } else if i % 2 == 0 {
+                memory.push(vec![3_u8; 6 * M]);
+            } else {
+                memory.truncate(1);
+            }
+            std::hint::black_box(&memory);
+        }
+        at(217);
+        std::hint::black_box(memory);
+        fs::File::create_new(temp.join("sample-finished"))?;
+        return Ok(());
+    }
     if matches!(case, "staircase" | "cycles") {
         // Both cases return temporary blocks between peaks. Only one retains
         // four more MiB after each of the first three collection cycles.
@@ -149,11 +178,19 @@ fn resource_case(temp: &Path, case: &str, child: bool) -> io::Result<()> {
         if case == "growth" {
             file.write_all(&block[..2 * M])?;
             file.flush()?;
+        }
+        if matches!(case, "growth" | "plateau" | "recover") {
             memory.push(block);
         }
         std::hint::black_box(&memory);
     }
     at(11);
+    if matches!(case, "plateau" | "recover") {
+        if case == "recover" {
+            memory.truncate(1);
+        }
+        at(17);
+    }
     std::hint::black_box(memory);
     fs::File::create_new(temp.join("sample-finished"))?;
     Ok(())

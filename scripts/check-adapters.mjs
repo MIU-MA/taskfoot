@@ -210,7 +210,7 @@ async function checkDiscovery(exe) {
   const timer = setTimeout(() => host.stdin.end(), 15000)
   let answer
   try {
-    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'taskfoot_test', title: 'TaskFoot', version: '0.3.40' }, capabilities: { experimentalApi: true } } })
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'taskfoot_test', title: 'TaskFoot', version: '0.3.41' }, capabilities: { experimentalApi: true } } })
     for await (const line of reader) {
       const item = JSON.parse(line)
       if (item.id === 1) {

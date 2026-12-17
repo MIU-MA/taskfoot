@@ -66,6 +66,91 @@ fn growth_requires_a_sustained_per_instance_rise_not_a_peak() {
 }
 
 #[test]
+fn a_growth_episode_can_settle_return_or_keep_rising_without_reusing_old_evidence() {
+    let plateau = trace(&[16, 20, 24, 28, 32, 32, 32, 32]);
+    let report = serde_json::to_value(plateau.summary()).unwrap();
+    let s = &report["signals"][0];
+    assert_eq!(s["trend"], "high_plateau");
+    assert_eq!(report["growing_at_end"], 0);
+    assert_eq!(report["high_plateau_at_end"], 1);
+    assert_eq!(s["recent_rise"]["from_ms"], 2050);
+    assert_eq!(s["recent_rise"]["to_ms"], 10050);
+    assert_eq!(s["recent_rise"]["from_bytes"], 16 * M);
+    assert_eq!(s["recent_rise"]["to_bytes"], 32 * M);
+    assert_eq!(s["recent_rise"]["after_samples"], 3);
+    let recovered = trace(&[16, 20, 24, 28, 32, 16, 16, 16]);
+    let report = serde_json::to_value(recovered.summary()).unwrap();
+    assert_eq!(report["signals"][0]["trend"], "declined");
+    assert_eq!(report["signals"][0]["recent_rise"]["to_bytes"], 32 * M);
+    assert_eq!(report["high_plateau_at_end"], 0);
+    for readings in [
+        &[16, 32, 32, 32, 32, 32, 32, 32][..],
+        &[16, 20, 24, 28, 32, 32, 32],
+        &[16, 20, 24, 28, 32, 16, 32, 32, 32],
+        &[16, 20, 24, 28, 32, 30, 31, 32],
+    ] {
+        let report = serde_json::to_value(trace(readings).summary()).unwrap();
+        assert_eq!(report["high_plateau_at_end"], 0, "{readings:?}");
+    }
+    let mut gap = plateau;
+    gap.points[5].memory = None;
+    let report = serde_json::to_value(gap.summary()).unwrap();
+    assert!(report["signals"][0]["recent_rise"].is_null());
+    assert_eq!(report["high_plateau_at_end"], 0);
+}
+
+#[test]
+fn slow_growth_needs_both_rising_floors_and_typical_values_across_two_minutes() {
+    let gradual = |values: &[u64]| {
+        let mut t = trace(values);
+        t.watch_seconds = 240;
+        for (i, p) in t.points.iter_mut().enumerate() {
+            p.offset_ms = 2000 + i as u64 * 10_000;
+        }
+        assert!(t.valid());
+        t
+    };
+    let mut t = gradual(&[
+        10, 10, 10, 10, 11, 11, 11, 11, 12, 12, 12, 12, 13, 13, 13, 13,
+    ]);
+    let view = |t: &Trace| serde_json::to_value(t.summary()).unwrap();
+    let a = view(&t);
+    assert_eq!(a["slow_rise_at_end"], 1);
+    assert_eq!(a["signals"][0]["trend"], "slow_rise");
+    assert_eq!(a["signals"][0]["slow_rise"]["span_ms"], 150000);
+    for key in ["minima_bytes", "medians_bytes"] {
+        assert_eq!(
+            a["signals"][0]["slow_rise"][key],
+            serde_json::json!([10 * M, 11 * M, 12 * M, 13 * M])
+        );
+    }
+    for values in [
+        [
+            10, 16, 16, 16, 11, 16, 16, 16, 12, 16, 16, 16, 13, 16, 16, 16,
+        ],
+        [
+            10, 11, 11, 12, 10, 12, 12, 13, 10, 13, 13, 14, 10, 14, 14, 15,
+        ],
+        [
+            10, 10, 10, 10, 11, 11, 11, 11, 12, 12, 12, 12, 13, 13, 13, 10,
+        ],
+    ] {
+        assert_eq!(view(&gradual(&values))["slow_rise_at_end"], 0);
+    }
+    t.points[6].gap_before = true;
+    t.coarsened = true;
+    assert_eq!(view(&t)["slow_rise_at_end"], 0);
+    t.points[6].gap_before = false;
+    for p in &mut t.points {
+        p.offset_ms = 2000 + (p.offset_ms - 2000) / 2;
+    }
+    assert_eq!(view(&t)["slow_rise_at_end"], 0);
+    // A single long gap cannot turn a short burst into a slow trend.
+    t.points[15].offset_ms += 100000;
+    assert_eq!(view(&t)["slow_rise_at_end"], 0);
+}
+
+#[test]
 fn recycled_pid_missing_members_and_removed_intervals_break_a_series() {
     let mut recycled = trace(&[16, 20, 24, 28, 32]);
     for p in &mut recycled.points[2..] {

@@ -285,6 +285,20 @@ pub fn render(data: &Resources) -> String {
                 a.rising_floor_at_end
             );
         }
+        if a.slow_rise_at_end > 0 {
+            let _ = writeln!(
+                s,
+                "建议复查    {} 个进程的私有提交最低值和中位数都在缓慢抬升。请重复同一负载观察是否回落。",
+                a.slow_rise_at_end
+            );
+        }
+        if a.high_plateau_at_end > 0 {
+            let _ = writeln!(
+                s,
+                "高位趋稳    {} 个进程已停止连续增长。请核对缓存预热和任务结束时的读数。",
+                a.high_plateau_at_end
+            );
+        }
         for p in a.signals.iter().take(12) {
             let state = match p.present_at_end {
                 Some(true) => "末次仍在",
@@ -311,12 +325,35 @@ pub fn render(data: &Resources) -> String {
                     size(bytes)
                 );
             }
+            if let Some(r) = &p.recent_rise
+                && r.after_samples > 0
+            {
+                let _ = writeln!(
+                    s,
+                    "    启动后 {:.1}–{:.1} 秒连续增长    {} → {} · 随后 {} 次读数，末次较增长前{}",
+                    r.from_ms as f64 / 1000.,
+                    r.to_ms as f64 / 1000.,
+                    size(r.from_bytes),
+                    size(r.to_bytes),
+                    r.after_samples,
+                    change(delta(Some(r.from_bytes), Some(p.last_bytes)))
+                );
+            }
             if let Some(e) = &p.floor_rise {
                 let _ = writeln!(
                     s,
                     "    最近 {:.1} 秒的分段最低值    {}",
                     e.span_ms as f64 / 1000.,
                     e.minima_bytes.map(size).join(" → ")
+                );
+            }
+            if let Some(e) = &p.slow_rise {
+                let _ = writeln!(
+                    s,
+                    "    最近 {:.1} 秒分段最低值    {}\n                    中位数    {}",
+                    e.span_ms as f64 / 1000.,
+                    e.minima_bytes.map(size).join(" → "),
+                    e.medians_bytes.map(size).join(" → ")
                 );
             }
         }
@@ -363,8 +400,28 @@ pub fn render(data: &Resources) -> String {
             size(rule.min_floor_step_bytes),
             size(rule.min_growth_bytes)
         );
+        if a.signals.iter().any(|v| v.recent_rise.is_some()) {
+            let _ = writeln!(
+                s,
+                "高位趋稳    连续增长后再观察至少 {} 次，跨度至少 {:.1} 秒，含增长终点在内的极差小于 {}。",
+                rule.plateau_followup_samples,
+                rule.min_plateau_duration_ms as f64 / 1000.,
+                size(rule.plateau_range_below_bytes)
+            );
+        }
+        if a.samples >= rule.floor_groups * rule.slow_samples_per_group {
+            let _ = writeln!(
+                s,
+                "缓慢抬升    连续 {} 组，每组 {} 次，跨度至少 {} 秒。最低值与中位数都须逐组增加至少 {}，首末组相差至少 {}。",
+                rule.floor_groups,
+                rule.slow_samples_per_group,
+                rule.min_slow_duration_ms / 1000,
+                size(rule.min_slow_step_bytes),
+                size(rule.min_slow_growth_bytes)
+            );
+        }
         s.push_str(
-            "持续增长与低位抬升是排查线索，不能据此确认内存泄漏。工作集合计可能重复计算共享页。\n",
+            "分组判断要求相邻间隔不超过观察跨度的四分之一。上述趋势是排查线索，不能据此确认内存泄漏。工作集合计可能重复计算共享页。\n",
         );
     } else {
         let _ = writeln!(

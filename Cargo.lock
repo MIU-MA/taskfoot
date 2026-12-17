@@ -259,7 +259,7 @@ dependencies = [
 
 [[package]]
 name = "taskfoot"
-version = "0.3.40"
+version = "0.3.41"
 dependencies = [
  "serde",
  "serde_json",

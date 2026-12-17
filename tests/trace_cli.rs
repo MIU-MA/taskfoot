@@ -376,11 +376,19 @@ fn recheck_changes_and_shared_storage_are_identity_bound() {
 
 #[test]
 fn real_jobs_distinguish_exit_release_stable_and_growth() {
-    let threads = ["exit", "release", "stable", "growth", "scratch"].map(|case| {
+    let cases = [
+        "exit", "release", "stable", "growth", "scratch", "plateau", "recover",
+    ];
+    let threads = cases.map(|case| {
         thread::spawn(move || {
             let lab = Lab::new();
+            let watch = if matches!(case, "plateau" | "recover") {
+                "18"
+            } else {
+                "12"
+            };
             let id = lab.wrap(
-                &["--watch", "12"],
+                &["--watch", watch],
                 &["--resource-case", case, "--exit", "7"],
                 7,
             );
@@ -392,7 +400,12 @@ fn real_jobs_distinguish_exit_release_stable_and_growth() {
             assert!(!text.contains("合成 probe.exe") && !text.contains("\"pid\""));
             let v: Value = serde_json::from_str(text).unwrap();
             let preview = &v["rows"][0]["resources"];
-            assert_eq!(preview["growth_before_exit"], case == "growth");
+            assert_eq!(
+                preview["growth_before_exit"],
+                matches!(case, "growth" | "plateau")
+            );
+            assert_eq!(preview["high_plateau_at_end"], 0);
+            assert_eq!(preview["slow_rise_at_end"], 0);
             assert_eq!(preview["last_process_count"], 0);
             assert_eq!(preview["logical_bytes"], x["current"]["logical_bytes"]);
             assert_eq!(summary["last_process_count"], 0);
@@ -401,7 +414,8 @@ fn real_jobs_distinguish_exit_release_stable_and_growth() {
             assert_eq!(signal["present_at_end"], false);
             let trend = match case {
                 "exit" => "insufficient",
-                "release" => "declined",
+                "release" | "recover" => "declined",
+                "plateau" => "high_plateau",
                 "stable" | "scratch" => "stable",
                 _ => "growing",
             };
@@ -446,12 +460,28 @@ fn real_jobs_distinguish_exit_release_stable_and_growth() {
                 assert!(signal["growth_bytes"].as_u64().unwrap() >= 15 * M);
                 assert!(signal["growth_span_ms"].as_u64().unwrap() >= 7800);
             }
+            if matches!(case, "plateau" | "recover") {
+                let rise = &signal["recent_rise"];
+                assert!(
+                    rise["to_bytes"].as_u64().unwrap()
+                        >= rise["from_bytes"].as_u64().unwrap() + 15 * M
+                );
+                assert!(rise["after_samples"].as_u64().unwrap() >= 3);
+                assert!(signal["growth_bytes"].is_null());
+                let text = String::from_utf8(lab.call(&["trace", &id], 0).stdout).unwrap();
+                assert!(text.contains("末次较增长前"));
+                assert!(text.contains(if case == "plateau" {
+                    "离开前高位趋稳"
+                } else {
+                    "已回落"
+                }));
+            }
             id
         })
     });
     let ids: std::collections::HashSet<_> =
         threads.into_iter().map(|t| t.join().unwrap()).collect();
-    assert_eq!(ids.len(), 5);
+    assert_eq!(ids.len(), cases.len());
 }
 
 #[test]

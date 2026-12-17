@@ -302,6 +302,8 @@ pub(crate) fn synopsis(trace: &Trace, a: &Summary) -> Option<Preview> {
         allocated_bytes: last.disk.allocated_bytes,
         growing_at_end: a.growing_at_end,
         rising_floor_at_end: a.rising_floor_at_end,
+        slow_rise_at_end: a.slow_rise_at_end,
+        high_plateau_at_end: a.high_plateau_at_end,
         growth_before_exit: a.growth_before_exit,
         complete: trace.complete(),
     })
@@ -318,6 +320,8 @@ pub struct Preview {
     pub allocated_bytes: Option<u64>,
     pub growing_at_end: usize,
     pub rising_floor_at_end: usize,
+    pub slow_rise_at_end: usize,
+    pub high_plateau_at_end: usize,
     pub growth_before_exit: bool,
     pub complete: bool,
 }
@@ -326,6 +330,8 @@ impl Preview {
         match self.last_process_count {
             Some(_) if self.growing_at_end > 0 => "末次仍增长",
             Some(_) if self.rising_floor_at_end > 0 => "内存低位抬升",
+            Some(_) if self.slow_rise_at_end > 0 => "内存缓慢抬升",
+            Some(_) if self.high_plateau_at_end > 0 => "增长后高位趋稳",
             _ if self.provisional => "正在采样",
             Some(0) if self.growth_before_exit => "增长后退出",
             Some(0) if self.samples == 1 => "未见残留进程",
