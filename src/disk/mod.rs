@@ -1,11 +1,15 @@
+mod identity;
 mod inventory;
 mod ntfs;
+mod profile;
 mod rules;
 pub mod safety;
+pub(crate) mod settings;
 
 use crate::contracts::*;
-pub use inventory::{Inventory, ReviewGroup, ScanStats, SpaceRow};
+pub use inventory::{Allocation, Inventory, ReviewGroup, ScanStats, SpaceRow};
 use ntfs::{Entry as Item, Node};
+pub use profile::{Breakdown, Hint, OtherFile};
 use rules::Group;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
@@ -13,7 +17,7 @@ use std::{
     path::Path,
     sync::{
         Mutex,
-        atomic::{AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     },
     thread,
     time::Instant,
@@ -21,11 +25,36 @@ use std::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use windows_sys::Win32::{
     Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION},
-    Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY,
+    Storage::FileSystem::{
+        FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_SPARSE_FILE,
+    },
 };
 
 pub fn directory_id(root: &Path) -> io::Result<DirectoryId> {
     Ok(ntfs::root(root)?.node.id)
+}
+
+/// State writes must not contaminate an explicitly measured directory. Compare
+/// directory identities along both pinned chains, including short-name aliases.
+pub fn outside_state(root: &Path, local: &Path) -> io::Result<DirectoryId> {
+    if !local.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let input = ntfs::root(root)?;
+    let base = ntfs::root(local)?;
+    if base.contains_id(input.node.id) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    match base.node.named("TaskFoot", true, ntfs::Access::Metadata) {
+        Ok(state) if input.contains_id(state.id) => return Err(io::ErrorKind::InvalidInput.into()),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    Ok(input.node.id)
+}
+
+pub fn valid_location(name: &str) -> bool {
+    ntfs::valid_name(name) && name.encode_utf16().count() <= 255
 }
 
 /// Keep the validated paths pinned only through suspended process creation.
@@ -68,6 +97,13 @@ pub(crate) fn prepare_launch(temp: &Path, cargo_target: bool) -> io::Result<Laun
 
 /// Export only to a new plain file beneath a pinned local directory.
 pub fn write_new(path: &Path, data: &[u8]) -> io::Result<()> {
+    write_new_outside(path, data, None)
+}
+pub fn write_new_outside(
+    path: &Path,
+    data: &[u8],
+    excluded: Option<(&Path, DirectoryId)>,
+) -> io::Result<()> {
     use std::io::Write;
     let leaf = path
         .file_name()
@@ -79,6 +115,15 @@ pub fn write_new(path: &Path, data: &[u8]) -> io::Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let guard = ntfs::root(parent)?;
+    let _measured = excluded
+        .map(|(root, expected)| -> io::Result<_> {
+            let current = ntfs::root(root)?;
+            if current.node.id != expected || guard.contains_id(expected) {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            Ok(current)
+        })
+        .transpose()?;
     let mut file = std::fs::File::create_new(guard.path.join(leaf))?;
     file.write_all(data)?;
     file.sync_all()
@@ -86,13 +131,13 @@ pub fn write_new(path: &Path, data: &[u8]) -> io::Result<()> {
 
 /// Keep run and verify on the same traversal policy and v1 history format.
 pub fn scan(root: &Path, budget: Budget) -> io::Result<ScanResult> {
-    Ok(walk(root, budget, 1, 0)?.0)
+    Ok(walk(root, budget, 1, None, Selection::Ranking, None)?.0)
 }
 
 /// One handle-validated scan, one budget, one identity table. Never reopen
 /// children by concatenating absolute paths or sum separate scan results.
 pub fn inventory(root: &Path, budget: Budget) -> io::Result<Inventory> {
-    inventory_with_space(root, budget, 0)
+    manual(root, budget, None, Selection::Ranking)
 }
 
 /// Optionally rank all top-level locations in the same identity pass.
@@ -101,16 +146,134 @@ pub fn inventory_with_space(
     budget: Budget,
     space_top: usize,
 ) -> io::Result<Inventory> {
+    manual(root, budget, Some(space_top), Selection::Ranking)
+}
+/// Only the ordering of top-level locations changes. Review thresholds always
+/// refer to logical content lengths, including for sparse files.
+pub fn inventory_by_allocation(root: &Path, budget: Budget, top: usize) -> io::Result<Inventory> {
+    manual(root, budget, Some(top), Selection::Allocated)
+}
+
+/// One fresh scan. Supplement its current ranking with prior top-level names
+/// and identities, even if a matching location is now empty. Saved names are
+/// lookup keys only, never filesystem arguments.
+pub fn inventory_tracking(
+    root: &Path,
+    top: usize,
+    prior: &[(DirectoryId, &str)],
+    by_allocated: bool,
+) -> io::Result<Inventory> {
+    if !(1..=128).contains(&top) || prior.len() > top {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    manual(
+        root,
+        Budget::DEEP,
+        Some(top),
+        Selection::Track(prior, by_allocated),
+    )
+}
+/// Include empty top-level items so a replaced or emptied quarantine directory
+/// is not confused with a successful restore.
+pub fn inventory_layout(root: &Path) -> io::Result<Inventory> {
+    manual(root, Budget::DEEP, Some(256), Selection::Layout)
+}
+
+/// One bounded identity table for the two registered directories. Never traverse
+/// metadata, receipts, held files or arbitrary siblings of tmp and work.
+pub(crate) fn run_storage(
+    root: &Path,
+    expected: [DirectoryId; 3],
+    budget: Budget,
+    progress: Option<&Progress>,
+) -> io::Result<Inventory> {
+    let started = Instant::now();
+    let (scan, coverage) = walk(root, budget, 1, Some(2), Selection::Run(expected), progress)?;
+    Ok(Inventory::new(scan, coverage, budget, started))
+}
+#[derive(Clone, Copy)]
+enum Selection<'a> {
+    Ranking,
+    Allocated,
+    Interactive,
+    Track(&'a [(DirectoryId, &'a str)], bool),
+    Layout,
+    Run([DirectoryId; 3]),
+}
+impl Selection<'_> {
+    fn allocated(self) -> bool {
+        matches!(
+            self,
+            Self::Allocated | Self::Interactive | Self::Track(_, true)
+        )
+    }
+}
+fn manual(
+    root: &Path,
+    budget: Budget,
+    space_top: Option<usize>,
+    selection: Selection<'_>,
+) -> io::Result<Inventory> {
+    observed(root, budget, space_top, selection, None)
+}
+
+/// One token per user-initiated operation. Never fabricate a complete result
+/// when Stop wins a race with a finishing directory reader.
+#[derive(Default)]
+pub struct Progress {
+    stop: AtomicBool,
+    seen: AtomicUsize,
+}
+impl Progress {
+    pub fn cancel(&self) {
+        self.stop.store(true, Relaxed);
+    }
+    pub fn cancelled(&self) -> bool {
+        self.stop.load(Relaxed)
+    }
+    pub fn entries(&self) -> usize {
+        self.seen.load(Relaxed)
+    }
+    fn count(&self) {
+        self.seen.fetch_add(1, Relaxed);
+    }
+}
+
+/// Keep the union of the two bounded rankings so sorting is instant and
+/// the file length and allocation views refer to one observation.
+pub fn interactive(root: &Path, progress: &Progress) -> io::Result<Inventory> {
+    observed(
+        root,
+        Budget::DEEP,
+        Some(128),
+        Selection::Interactive,
+        Some(progress),
+    )
+}
+
+fn observed(
+    root: &Path,
+    budget: Budget,
+    space_top: Option<usize>,
+    selection: Selection<'_>,
+    progress: Option<&Progress>,
+) -> io::Result<Inventory> {
     let started = Instant::now();
     let threads = thread::available_parallelism()
         .map_or(1, usize::from)
         .min(4);
-    let (result, coverage) = walk(root, budget, threads, space_top)?;
+    let (result, coverage) = walk(root, budget, threads, space_top, selection, progress)?;
     Ok(Inventory::new(result, coverage, budget, started))
 }
 
 struct Coverage {
+    root: DirectoryId,
+    allocation: Option<Allocation>,
+    space_order: Option<&'static str>,
+    location_count: usize,
     space: Vec<SpaceRow>,
+    other_types: Vec<Breakdown>,
+    other_files: Vec<OtherFile>,
     totals: Notes,
     branches: HashMap<String, Notes>,
     root_dependency: bool,
@@ -158,6 +321,7 @@ impl Notes {
     fn merge(&mut self, other: &Self) {
         self.warnings.extend(other.warnings.iter().copied());
         self.shared |= other.shared;
+        self.has_candidate |= other.has_candidate;
         for (&reason, &n) in &other.skips {
             *self.skips.entry(reason).or_default() += n
         }
@@ -172,20 +336,27 @@ struct Frame {
 }
 
 struct File {
+    // Negative means unavailable. Avoid the extra tag word of Option<u64>
+    // in the per-file table, which may grow to one million entries.
+    allocation: i64,
+    compressed: bool,
+    sparse: bool,
     group: u32,
     branch: u32,
     bytes: u64,
     modified: i64,
     links: u32,
+    hint: Hint,
 }
 
 // Every checked child is constrained to the root volume. Keep all 128 file-ID
-// bits but only one copy of each classification path. Independent buckets
-// avoid reallocating the entire identity table at once during growth.
+// bits but only one copy of each classification path. Store actual file
+// records separately from empty hash slots.
 #[derive(Default)]
 struct Index {
-    buckets: [HashMap<[u8; 16], File>; 32],
+    files: identity::Table<File>,
     classes: Classes,
+    candidates: profile::Candidates,
 }
 
 #[derive(Default)]
@@ -212,33 +383,103 @@ impl Classes {
     }
 }
 
-struct Scan {
+struct Scan<'a> {
+    progress: Option<&'a Progress>,
+    sampling: bool,
     start: Instant,
     budget: Budget,
     remaining: AtomicUsize,
     files: Mutex<Index>,
+    space_top: Option<usize>,
+}
+
+/// Readers that finish their root entries can help with a wide sibling
+/// group lower down the remaining branch. Never exceed the original reader
+/// limit and never recursively spawn from inside such a group.
+struct Readers {
+    max: usize,
+    idle: AtomicUsize,
+    peak: AtomicUsize,
+    groups: AtomicUsize,
+}
+impl Readers {
+    fn reserve(&self) -> usize {
+        if self.idle.load(Relaxed) == 0 || self.groups.load(Relaxed) == 0 {
+            return 0;
+        }
+        let available = self.idle.swap(0, Relaxed);
+        if available > 0
+            && self
+                .groups
+                .fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1))
+                .is_err()
+        {
+            self.release(available);
+            return 0;
+        }
+        available
+    }
+    fn release(&self, count: usize) {
+        self.idle.fetch_add(count, Relaxed);
+    }
 }
 
 fn walk(
     root: &Path,
     budget: Budget,
     max_workers: usize,
-    space_top: usize,
+    space_top: Option<usize>,
+    selection: Selection<'_>,
+    progress: Option<&Progress>,
 ) -> io::Result<(ScanResult, Coverage)> {
     if budget.max_entries > u32::MAX as usize / 2 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let state = Scan {
+        progress,
+        sampling: matches!(selection, Selection::Run(_)),
         start: Instant::now(),
         budget,
         remaining: AtomicUsize::new(budget.max_entries),
         files: Mutex::new(Index::default()),
+        space_top,
     };
+    if progress.is_some_and(Progress::cancelled) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
     let root = ntfs::root(root)?;
     let mut totals = Notes::default();
     let group = Group::root(&root.path);
     let root_dependency = matches!(group, Group::Dependency(_));
+    let root_id = root.node.id;
+    if let Selection::Run([home, ..]) = selection
+        && home != root_id
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     let mut frame = state.frame(root.node, ".".to_owned(), group, &mut totals);
+    if let Selection::Run([_, tmp, work]) = selection {
+        let entries: Vec<_> = frame
+            .entries
+            .filter(|e| matches!(e.name.as_str(), "tmp" | "work"))
+            .collect();
+        if entries.len() != 2
+            || [("tmp", tmp), ("work", work)]
+                .iter()
+                .any(|(name, expected)| {
+                    expected.volume != root_id.volume
+                        || !entries.iter().any(|e| {
+                            e.name == *name
+                                && e.attrs & FILE_ATTRIBUTE_DIRECTORY != 0
+                                && e.file_id == expected.file_id
+                        })
+                })
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        // Node::child checks the directory IDs again on the opened handles.
+        frame.entries = entries.into_iter();
+    }
     // Handle root files (including standalone archives) and a directly
     // visible dependency tree before descending into unrelated subtrees.
     frame.entries.as_mut_slice().sort_by_key(|e| {
@@ -251,6 +492,13 @@ fn walk(
         }
     });
     let next = AtomicUsize::new(0);
+    let primary = max_workers.min(frame.entries.len()).max(1);
+    let readers = Readers {
+        max: max_workers,
+        idle: AtomicUsize::new(max_workers - primary),
+        peak: AtomicUsize::new(1),
+        groups: AtomicUsize::new(8),
+    };
     let work = || {
         let mut global = Notes::default();
         let mut branches = Vec::new();
@@ -263,15 +511,20 @@ fn walk(
                 branch: branch as u32,
                 ..Notes::default()
             };
-            state.branch(&frame, item, &mut local);
+            state.branch(&frame, item, 1, &mut local, Some(&readers));
             global.merge(&local);
-            if (local.has_candidate || space_top > 0)
+            if (local.has_candidate || space_top.unwrap_or(0) > 0)
                 && (local.shared || !local.warnings.is_empty())
-                && item.attrs & FILE_ATTRIBUTE_DIRECTORY != 0
+                && (item.attrs & FILE_ATTRIBUTE_DIRECTORY != 0
+                    || matches!(
+                        selection,
+                        Selection::Track(..) | Selection::Layout | Selection::Interactive
+                    ))
             {
                 branches.push((item.name.clone(), local));
             }
         }
+        readers.release(1);
         (global, branches)
     };
     let mut branches = HashMap::new();
@@ -284,9 +537,11 @@ fn walk(
     // leaves more entries for the other readers to claim.
     thread::scope(|scope| {
         let mut handles = Vec::new();
-        for _ in 1..max_workers.min(frame.entries.len()) {
+        for _ in 1..primary {
             if let Ok(handle) = thread::Builder::new().spawn_scoped(scope, work) {
                 handles.push(handle);
+            } else {
+                readers.release(1);
             }
         }
         workers += handles.len();
@@ -295,17 +550,46 @@ fn walk(
             collect(handle.join().expect("scan worker panicked"));
         }
     });
+    if progress.is_some_and(Progress::cancelled) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
     check_change(&frame.dir, &mut totals);
+    if let Selection::Run([_, tmp, work]) = selection {
+        // All sample opens are parent-relative, file-ID checked and no-follow.
+        // Names below the registered home were shared for deletion. Refuse
+        // the entire result if either binding changed during collection.
+        for (name, id) in [("tmp", tmp), ("work", work)] {
+            if !frame
+                .dir
+                .named(name, true, ntfs::Access::Sample)
+                .is_ok_and(|v| v.id == id)
+            {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+    }
     let entries = budget.max_entries - state.remaining.load(Relaxed);
     let mut coverage = Coverage {
+        root: root_id,
+        allocation: space_top.map(|_| Allocation::default()),
+        space_order: space_top.map(|_| {
+            if selection.allocated() {
+                "allocated_bytes"
+            } else {
+                "logical_bytes"
+            }
+        }),
+        location_count: 0,
         space: Vec::new(),
+        other_types: Vec::new(),
+        other_files: Vec::new(),
         totals,
         branches,
         root_dependency,
         entries,
-        workers,
+        workers: workers.max(readers.peak.load(Relaxed)),
     };
-    let result = state.finish(&mut coverage, frame.entries.as_slice(), space_top)?;
+    let result = state.finish(&mut coverage, frame.entries.as_slice(), selection)?;
     Ok((result, coverage))
 }
 
@@ -317,8 +601,11 @@ fn check_change(dir: &Node, notes: &mut Notes) {
     }
 }
 
-impl Scan {
+impl Scan<'_> {
     fn expired(&self, notes: &mut Notes) -> bool {
+        if self.progress.is_some_and(Progress::cancelled) {
+            return true;
+        }
         if self.start.elapsed() < self.budget.max_duration {
             return false;
         }
@@ -346,6 +633,9 @@ impl Scan {
                     notes.limit("entry_limit");
                     incomplete = true;
                     return false;
+                }
+                if let Some(progress) = self.progress {
+                    progress.count();
                 }
                 let Ok(entry) = entry else {
                     notes.skip("invalid_name");
@@ -384,14 +674,29 @@ impl Scan {
         }
     }
 
-    fn branch(&self, root: &Frame, item: &Item, notes: &mut Notes) {
-        let Some(first) = self.visit(root, item, 1, notes) else {
+    fn branch(
+        &self,
+        root: &Frame,
+        item: &Item,
+        at: usize,
+        notes: &mut Notes,
+        readers: Option<&Readers>,
+    ) {
+        let Some(first) = self.visit(root, item, at, notes) else {
             return;
         };
         let mut stack = vec![first];
         while !self.expired(notes) {
-            let depth = stack.len() + 1;
+            let depth = stack.len() + at;
             let Some(frame) = stack.last_mut() else { break };
+            if frame.entries.len() >= 64
+                && let Some(readers) = readers
+                && self.siblings(frame, depth, notes, readers)
+            {
+                check_change(&frame.dir, notes);
+                stack.pop();
+                continue;
+            }
             let Some(entry) = frame.entries.next() else {
                 check_change(&frame.dir, notes);
                 stack.pop();
@@ -403,12 +708,61 @@ impl Scan {
         }
     }
 
+    // The frame and its ancestors remain pinned by the caller. Group
+    // protection (including PG_VERSION) was decided by the complete parent
+    // listing before dispatch. All readers use the same identity table,
+    // global budget, depth and top-level attribution.
+    fn siblings(&self, frame: &Frame, depth: usize, notes: &mut Notes, readers: &Readers) -> bool {
+        let slots = readers.reserve();
+        if slots == 0 {
+            return false;
+        }
+        let entries = frame.entries.as_slice();
+        let next = AtomicUsize::new(0);
+        let branch = notes.branch;
+        let work = || {
+            let mut local = Notes {
+                branch,
+                ..Notes::default()
+            };
+            while !self.expired(&mut local) {
+                let Some(item) = entries.get(next.fetch_add(1, Relaxed)) else {
+                    break;
+                };
+                self.branch(frame, item, depth, &mut local, None);
+            }
+            local
+        };
+        thread::scope(|scope| {
+            let mut helpers = Vec::new();
+            for _ in 0..slots {
+                if let Ok(handle) = thread::Builder::new().spawn_scoped(scope, work) {
+                    helpers.push(handle);
+                }
+            }
+            readers
+                .peak
+                .fetch_max(readers.max - slots + helpers.len(), Relaxed);
+            notes.merge(&work());
+            for helper in helpers {
+                notes.merge(&helper.join().expect("scan worker panicked"));
+            }
+        });
+        readers.release(slots);
+        true
+    }
+
     fn visit(&self, frame: &Frame, entry: &Item, depth: usize, notes: &mut Notes) -> Option<Frame> {
         if entry.attrs & FILE_ATTRIBUTE_DIRECTORY != 0 && self.remaining.load(Relaxed) == 0 {
             notes.limit("entry_limit");
             return None;
         }
-        let child = match frame.dir.child(entry) {
+        let node = if self.sampling {
+            frame.dir.checked_child(entry, ntfs::Access::Sample)
+        } else {
+            frame.dir.child(entry)
+        };
+        let child = match node {
             Ok(node) => node,
             Err(err) => {
                 notes.failure(err);
@@ -431,14 +785,34 @@ impl Scan {
         } else {
             let bytes = child.standard.EndOfFile as u64;
             let group = frame.group.file(&frame.path, &entry.name, &name, bytes);
-            self.record(child, group, &frame.path, notes);
+            let hint = if self.space_top.is_some() && matches!(group, Group::Other) {
+                Hint::infer(&frame.path, &name)
+            } else {
+                Hint::Unknown
+            };
+            self.record(child, group, &frame.path, &entry.name, hint, notes);
             None
         }
     }
 
-    fn record(&self, node: Node, group: Group, parent: &str, notes: &mut Notes) {
+    fn record(
+        &self,
+        node: Node,
+        group: Group,
+        parent: &str,
+        name: &str,
+        hint: Hint,
+        notes: &mut Notes,
+    ) {
         let links = node.standard.NumberOfLinks;
         let bytes = node.standard.EndOfFile as u64;
+        let allocation = if self.space_top.is_some() {
+            node.allocation().unwrap_or(-1)
+        } else {
+            -1
+        };
+        let compressed = node.basic.FileAttributes & FILE_ATTRIBUTE_COMPRESSED != 0;
+        let sparse = node.basic.FileAttributes & FILE_ATTRIBUTE_SPARSE_FILE != 0;
         let modified = node.basic.LastWriteTime;
         notes.shared |= links > 1;
         notes.has_candidate |=
@@ -446,44 +820,54 @@ impl Scan {
         // No filesystem access is performed under this lock.
         let mut index = self.files.lock().expect("identity table poisoned");
         let key = node.id.file_id;
-        let bucket = key[0] as usize % index.buckets.len();
-        let Index { buckets, classes } = &mut *index;
-        match buckets[bucket].entry(key) {
-            Entry::Vacant(v) => {
-                let tag = if links > 1 {
-                    classes.intern(Group::protected(parent, "shared_file"))
-                } else {
-                    classes.intern(group)
-                };
-                v.insert(File {
-                    group: tag,
-                    branch: notes.branch,
-                    bytes,
-                    modified,
-                    links,
-                });
+        let Index {
+            files,
+            classes,
+            candidates,
+        } = &mut *index;
+        if let Some(first) = files.insert_or_existing(key, || {
+            let tag = if links > 1 {
+                classes.intern(Group::protected(parent, "shared_file"))
+            } else {
+                if let Some(top) = self.space_top
+                    && matches!(group, Group::Other)
+                {
+                    candidates.consider(top.min(128), bytes, key, parent, name);
+                }
+                classes.intern(group)
+            };
+            File {
+                allocation,
+                compressed,
+                sparse,
+                group: tag,
+                branch: notes.branch,
+                bytes,
+                modified,
+                links,
+                hint,
             }
-            Entry::Occupied(mut v) => {
-                let first = v.get_mut();
-                notes.shared = true;
-                // Choose a stable parent for a shared object, independent
-                // of the order in which workers observe its names.
-                let prev = &classes.groups[first.group as usize];
-                if !matches!(prev,Group::Protected(path,"shared_file") if (path.as_ref(),first.branch)<=(parent,notes.branch))
-                {
-                    // Even a concurrent rename observed twice with only
-                    // one link must never be published for review.
-                    first.group = classes.intern(Group::protected(parent, "shared_file"));
-                    first.branch = notes.branch;
-                }
-                if first.links != links
-                    || links == 1
-                    || first.bytes != bytes
-                    || first.modified != modified
-                {
-                    notes.warn("identity_changed");
-                    first.bytes = first.bytes.min(bytes);
-                }
+        }) {
+            notes.shared = true;
+            // Choose a stable parent for a shared object, independent
+            // of the order in which workers observe its names.
+            let prev = &classes.groups[first.group as usize];
+            if !matches!(prev,Group::Protected(path,"shared_file") if (path.as_ref(),first.branch)<=(parent,notes.branch))
+            {
+                // Even a concurrent rename observed twice with only
+                // one link must never be published for review.
+                first.group = classes.intern(Group::protected(parent, "shared_file"));
+                first.branch = notes.branch;
+            }
+            if first.links != links
+                || links == 1
+                || first.bytes != bytes
+                || first.modified != modified
+                || first.allocation != allocation
+            {
+                notes.warn("identity_changed");
+                first.bytes = first.bytes.min(bytes);
+                first.allocation = -1;
             }
         }
     }
@@ -492,41 +876,88 @@ impl Scan {
         self,
         coverage: &mut Coverage,
         root: &[Item],
-        space_top: usize,
+        selection: Selection<'_>,
     ) -> io::Result<ScanResult> {
         let notes = &coverage.totals;
         let mut result = ScanResult::empty(Scope::ManualRoot);
         result.complete = notes.complete();
         result.warnings = notes.warnings.iter().map(|w| w.to_string()).collect();
         result.skipped_entries = notes.skips.values().sum();
+        let mut index = self.files.into_inner().expect("identity table poisoned");
+        coverage.other_files = std::mem::take(&mut index.candidates).collect(&index);
         let Index {
-            buckets,
+            files,
             classes:
                 Classes {
                     groups: labels,
                     labels: lookup,
                 },
-        } = self.files.into_inner().expect("identity table poisoned");
+            ..
+        } = index;
         drop(lookup);
-        let mut space = if space_top > 0 {
-            vec![inventory::Location::default(); root.len()]
-        } else {
-            vec![]
-        };
+        // Pick the top locations using final deduplicated bytes before allocating
+        // per-type statistics. Both passes are over the in-memory identity table.
+        let mut selected = HashMap::new();
+        if let Some(top) = self.space_top
+            && top > 0
+        {
+            let mut space = vec![inventory::Location::default(); root.len()];
+            for f in files.values() {
+                space[f.branch as usize].add(&labels[f.group as usize], f)?;
+            }
+            coverage.location_count = space.iter().filter(|r| r.visible(selection)).count();
+            coverage.space = inventory::rank(
+                space,
+                root,
+                top,
+                &coverage.branches,
+                coverage.root.volume,
+                selection,
+            );
+            for (index, row) in coverage.space.iter().enumerate() {
+                selected.insert(row.branch, index);
+            }
+        }
         let mut groups = vec![None::<(u64, i64)>; labels.len()];
-        for file in buckets.into_iter().flat_map(HashMap::into_values) {
+        for (id, file) in files.into_records() {
             result.logical_bytes = result
                 .logical_bytes
                 .checked_add(file.bytes)
                 .ok_or(io::ErrorKind::InvalidData)?;
-            if let Some(location) = space.get_mut(file.branch as usize) {
-                location.add(&labels[file.group as usize], file.bytes);
+            if let Some(allocation) = &mut coverage.allocation {
+                allocation.observe(&file)?;
+                let category = &labels[file.group as usize];
+                if matches!(category, Group::Other) {
+                    profile::add(&mut coverage.other_types, &file);
+                }
+                if let Some(&i) = selected.get(&file.branch) {
+                    let row = &mut coverage.space[i];
+                    row.stamp.observe(id, file.bytes, file.modified);
+                    row.file_count += 1;
+                    row.latest = Some(row.latest.unwrap_or(file.modified).max(file.modified));
+                    match category {
+                        Group::Other => profile::add(&mut row.other_types, &file),
+                        Group::Protected(_, reason) => {
+                            *row.protected_by_reason.entry(*reason).or_default() += file.bytes
+                        }
+                        Group::Dependency(_) => row.dependency_bytes += file.bytes,
+                        Group::Archive(_) => row.archive_bytes += file.bytes,
+                    }
+                }
             }
             let (bytes, modified) = groups[file.group as usize].get_or_insert((0, file.modified));
             *bytes += file.bytes;
             *modified = file.modified.max(*modified);
         }
-        coverage.space = inventory::rank(space, root, space_top, &coverage.branches);
+        if selection.allocated() && coverage.allocation.is_some_and(|a| a.unknown_files > 0) {
+            result.complete = false;
+            result.warnings.push("allocation_unavailable".into());
+        }
+        profile::finish(&mut coverage.other_types);
+        for row in &mut coverage.space {
+            profile::finish(&mut row.other_types);
+            row.modified_at = row.latest.and_then(timestamp);
+        }
         for (group, summary) in labels.into_iter().zip(groups) {
             let Some((bytes, modified)) = summary else {
                 continue;

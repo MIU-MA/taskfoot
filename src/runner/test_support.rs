@@ -1,6 +1,6 @@
 use super::directory_id;
 use std::{
-    env, fs,
+    fs,
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
@@ -85,7 +85,11 @@ pub fn probe() -> PathBuf {
         let _guard=BUILD.lock().unwrap();
         let exe=Fixture::new(Uuid::new_v4(),"合成 probe.exe");
         let build=exe.parent().unwrap();
-        let status = Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        let rustc = Path::new(env!("CARGO")).with_file_name("rustc.exe");
+        assert!(rustc.is_absolute() && rustc.is_file() && !rustc.with_file_name("rustup.exe").exists());
+        let status = Command::new(rustc)
+            .env("RUSTUP_HOME", build.join("rustup"))
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .env("TEMP", build)
             .env("TMP", build)
             .args(["--edition", "2024", "-C", "codegen-units=1"])

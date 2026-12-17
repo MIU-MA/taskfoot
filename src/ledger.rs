@@ -49,9 +49,13 @@ pub enum Outcome {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Context {
     #[serde(default)]
+    pub codex_turns: bool,
+    #[serde(default)]
     pub cargo_target: bool,
     pub run_id: Uuid,
     pub origin: Source,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration: Option<Uuid>,
     pub owner: Uuid,
     pub work: DirectoryId,
     pub cwd: Option<DirectoryId>,
@@ -85,6 +89,8 @@ impl From<&ScanResult> for Usage {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Bill {
     #[serde(default)]
+    pub codex_turns: bool,
+    #[serde(default)]
     pub cargo_target: bool,
     pub schema_version: u32,
     pub run_id: Uuid,
@@ -114,12 +120,33 @@ pub struct Bill {
 pub fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
 }
+
+pub fn sensitive_reason(reason: &str) -> bool {
+    matches!(
+        reason,
+        "credentials"
+            | "backup"
+            | "environment"
+            | "database"
+            | "postgres_data"
+            | "virtual_disk"
+            | "docker_data"
+    )
+}
+
+/// Always apply current protections to a fresh scan before isolation, including
+/// caches recorded by older versions. Returning an intact cache remains possible.
+pub fn contains_sensitive(s: &ScanResult) -> bool {
+    s.protections.iter().any(|p| sensitive_reason(&p.reason))
+}
 pub fn register(
     h: &History,
     origin: Source,
     owner: Uuid,
     workspace: &Path,
     cargo_target: bool,
+    registration: Option<Uuid>,
+    codex_turns: bool,
 ) -> io::Result<Context> {
     let state = store::checked(&h.start)?;
     let cwd = disk::directory_id(workspace).ok();
@@ -129,9 +156,11 @@ pub fn register(
         git_check::inspect(workspace)
     };
     let ctx = Context {
+        codex_turns,
         cargo_target,
         run_id: h.start.run_id,
         origin,
+        registration,
         owner,
         work: disk::directory_id(&state.path.join("work"))?,
         cwd,
@@ -144,7 +173,8 @@ pub fn context(h: &History) -> io::Result<Context> {
     let dir = store::checked(&h.start)?;
     let ctx: Context = dir.read("context.json")?;
     if ctx.run_id != h.start.run_id
-        || (ctx.origin != Source::Orca && ctx.owner != ctx.run_id)
+        || (ctx.codex_turns && (ctx.origin != Source::Orca || ctx.registration.is_none()))
+        || (ctx.origin != Source::Orca && (ctx.owner != ctx.run_id || ctx.registration.is_some()))
         || (ctx.origin != Source::Command && ctx.cargo_target)
     {
         return Err(invalid());
@@ -154,6 +184,7 @@ pub fn context(h: &History) -> io::Result<Context> {
 pub fn get(h: &History) -> io::Result<Bill> {
     let b: Bill = store::checked(&h.start)?.read("bill.json")?;
     if b.schema_version != 1
+        || (b.codex_turns && b.source != Source::Orca)
         || b.run_id != h.start.run_id
         || b.label != h.start.label
         || b.started_at != h.start.started_at
@@ -257,6 +288,8 @@ pub fn account(
     let original = context(&owner)?;
     if original.run_id != original.owner
         || original.origin != ctx.origin
+        || original.codex_turns != ctx.codex_turns
+        || original.registration != ctx.registration
         || ctx.run_id != h.start.run_id
         || (ctx.owner != ctx.run_id && (ctx.origin != Source::Orca || original.cwd != ctx.cwd))
     {
@@ -336,6 +369,9 @@ pub fn account(
     }) {
         holds.push("shared_or_git".into())
     }
+    if temp.is_some_and(contains_sensitive) {
+        holds.push("sensitive_present".into());
+    }
     if disk::directory_id(temp_path).ok() != Some(owner.start.temp)
         || disk::directory_id(&work_path).ok() != Some(original.work)
     {
@@ -343,6 +379,7 @@ pub fn account(
     }
     let proofs: Vec<Seal> = if holds.is_empty() { seals } else { vec![] };
     let b = Bill {
+        codex_turns: ctx.codex_turns,
         cargo_target: ctx.cargo_target,
         schema_version: 1,
         run_id: h.start.run_id,
@@ -410,12 +447,19 @@ pub fn explain(code: &str) -> &str {
         "observer_only" => "仅观察事件，不能隔离",
         "unknown_origin" => "手动指定的位置缺少任务归属证据",
         "incomplete_review" => "复核未覆盖全部对象",
+        "changed_since_baseline" => "对照基线发现变化，请核实来源和用途",
+        "incomplete_baseline" => "基线有遗漏，无法计算变化量",
         "protected_present" => "范围内有受保护文件",
         "unknown_contents" => "仍有未分类文件，保留",
         "task_not_successful" => "任务未成功结束",
         "git_dirty" => "有未提交或未跟踪的文件",
         "git_unknown" => "无法确认 Git 状态",
+        "git_submodules" => "仓库登记了子模块，未进入子模块检查修改",
+        "git_index_exclusions" => "Git 索引存在跳过检查的文件，可能遗漏本地修改",
+        "git_index_unavailable" => "当前根的 Git 索引不可核实或超过检查上限",
+        "git_custom_configuration" => "无法确认仓库配置或存在自定义过滤、引用等设置",
         "shared_or_git" => "临时目录包含 Git 数据或共享文件",
+        "sensitive_present" => "专用临时目录中有凭据、配置、备份或数据文件的迹象，暂缓隔离",
         "probe_limit" => "复核检查达到上限",
         "reference_unresolved" => "有文件占用或无法完成复核",
         "cache_layout" => "匹配缓存布局，可尝试重新生成",
@@ -473,6 +517,39 @@ pub fn checks_text(review: &Review) -> String {
     }
     out
 }
+/// A bounded receipt for interactive builds. Only a durable bill gets a
+/// desktop hint. Never resolve, launch or pass a path to another executable.
+pub fn receipt(b: &Bill) -> String {
+    let exit = b
+        .exit_code
+        .map_or_else(|| "未知".to_string(), |n| n.to_string());
+    let remaining = b
+        .remaining
+        .map_or_else(|| "未知".to_string(), |n| format!("{n} 个"));
+    let mut text = format!(
+        "TaskFoot    退出码 {exit} · 观察时仍运行 {remaining} · 仅计专用目录，记录和文件保留\n目录留存    临时 {} · 工作 {}",
+        amount(b.temp.as_ref()),
+        amount(b.work.as_ref())
+    );
+    if !b.holds.is_empty() {
+        let reasons = b
+            .holds
+            .iter()
+            .map(|s| explain(s))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let _ = write!(text, "\n暂缓隔离    {reasons}");
+    } else if b.recoverable_count > 0 {
+        let _ = write!(text, " · {} 处缓存待核验", b.recoverable_count);
+    }
+    let _ = write!(
+        text,
+        "\n终端账单    taskfoot bill {0}\n桌面账单    taskfoot-gui --bill {0}",
+        b.run_id
+    );
+    text
+}
+
 pub fn brief(b: &Bill) -> String {
     let mut out = format!(
         "工作目录    {} · Git {}\n",
@@ -513,7 +590,8 @@ pub fn render(b: &Bill) -> String {
     let scope = match b.source {
         Source::Command => "本次专用目录",
         Source::Codex => "本轮建议目录，命令可能未采用",
-        Source::Orca => "终端会话目录快照，多轮可能共用，请勿相加",
+        Source::Orca if b.codex_turns => "Orca 专用目录，按 Codex 回合结算。多轮共用，请勿相加",
+        Source::Orca => "终端状态快照，启动时也可能触发。多条记录可能共用目录，请勿相加",
     };
     let mut out = format!(
         "{}    {} · {} · {}\n任务编号    {}\n范围        {}\n临时目录    {}\n",

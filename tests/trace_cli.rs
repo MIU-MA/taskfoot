@@ -1,0 +1,530 @@
+//! Only fresh, identity-checked profiles under target. No host sessions, global
+//! process enumeration, real TEMP, manual PID probes or cleanup of user data.
+#[path = "support/junction.rs"]
+mod junction;
+#[path = "../src/runner/test_support.rs"]
+mod support;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader},
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+use taskfoot::{contracts::DirectoryId, disk::directory_id};
+use uuid::Uuid;
+
+const EXE: &str = env!("CARGO_BIN_EXE_taskfoot");
+const PRIVATE: &str = "no-collection-from-args-43772";
+const M: u64 = 1024 * 1024;
+
+struct Lab {
+    base: support::Fixture,
+    project: PathBuf,
+}
+impl Lab {
+    fn new() -> Self {
+        let base = support::temp(Uuid::new_v4());
+        let project = base.join("本地 test workspace");
+        fs::create_dir(&project).unwrap();
+        Self { base, project }
+    }
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(EXE);
+        cmd.env("LOCALAPPDATA", &self.base)
+            .env("TEMP", &self.base)
+            .env("TMP", &self.base)
+            .env("TRACE_PRIVATE", PRIVATE)
+            .env("GIT_CEILING_DIRECTORIES", &self.base)
+            .current_dir(&self.project);
+        cmd
+    }
+    fn call(&self, args: &[&str], code: i32) -> Output {
+        let out = self.command().args(args).output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!stdout.contains(PRIVATE) && !err.contains(PRIVATE));
+        assert_eq!(out.status.code(), Some(code), "{args:?}\n{err}\n{stdout}");
+        out
+    }
+    fn resource(&self, id: &str, now: bool, code: i32) -> Value {
+        let mut args = vec!["trace", id];
+        if now {
+            args.push("--now")
+        }
+        args.push("--json");
+        let x = self.call(&args, code);
+        let text = String::from_utf8(x.stdout).unwrap();
+        for forbidden in [
+            "workspace",
+            ":\\",
+            "file_id",
+            "born",
+            "TASKFOOT_RUN_ID",
+            PRIVATE,
+        ] {
+            assert!(!text.contains(forbidden))
+        }
+        serde_json::from_str(&text).unwrap()
+    }
+    fn wrap(&self, options: &[&str], args: &[&str], code: i32) -> String {
+        let exe = support::probe();
+        let mut cmd = vec!["run", "--label", "合成任务"];
+        cmd.extend(options);
+        cmd.extend(["--", exe.to_str().unwrap()]);
+        cmd.extend(args);
+        let out = self.call(&cmd, code);
+        assert!(out.stdout.is_empty());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.contains("taskfoot trace"), "{err}");
+        err.split_whitespace()
+            .find_map(|s| Uuid::parse_str(s).ok())
+            .unwrap()
+            .to_string()
+    }
+    fn home(&self, id: &str) -> PathBuf {
+        self.base.join("TaskFoot/runs").join(id)
+    }
+}
+
+#[test]
+fn concurrent_live_reads_are_isolated_and_superseded_by_immutable_reports() {
+    let lab = Lab::new();
+    let exe = support::probe();
+    let mut tasks = [3, 7].map(|mb| {
+        let mut child = lab
+            .command()
+            .args(["run", "--brief", "--label", "same", "--"])
+            .arg(&exe)
+            .args([
+                "--file",
+                PRIVATE,
+                &(mb * M).to_string(),
+                "--sleep-ms",
+                "4700",
+                "--exit",
+                "7",
+            ])
+            .stderr(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let mut err = BufReader::new(child.stderr.take().unwrap());
+        err.read_line(&mut line).unwrap();
+        let id = line
+            .split_whitespace()
+            .find_map(|s| Uuid::parse_str(s).ok())
+            .unwrap()
+            .to_string();
+        // Before the first disk tick the GUI must know to keep refreshing.
+        let initial = lab.resource(&id, false, 4);
+        assert_eq!(initial["collecting"], true);
+        assert!(initial["logical_delta_bytes"].is_null());
+        (id, child, err, mb)
+    });
+    assert_ne!(tasks[0].0, tasks[1].0);
+    let start = Instant::now();
+    for (id, _, _, mb) in &tasks {
+        loop {
+            let r = lab.resource(id, true, 4);
+            if !r["trace"].is_null() {
+                assert_eq!(r["trace"]["provisional"], true);
+                assert_eq!(r["trace"]["points"][0]["after_exit"], false);
+                assert_eq!(r["trace"]["points"][0]["disk"]["logical_bytes"], mb * M);
+                assert_eq!(r["summary"]["last_process_count"], 1);
+                assert!(r["summary"]["last_after_ms"].is_null());
+                assert!(r["logical_delta_bytes"].is_null());
+                assert!(
+                    r["warnings"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("collecting"))
+                );
+                assert!(!lab.home(id).join("trace.json").exists());
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(4), "{r}");
+            thread::sleep(Duration::from_millis(80))
+        }
+    }
+    let items: Value = serde_json::from_slice(&lab.call(&["history", "--json"], 0).stdout).unwrap();
+    assert_eq!(items["rows"].as_array().unwrap().len(), 2);
+    assert!(
+        items["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["resources"]["provisional"] == true)
+    );
+    for (id, child, _, mb) in &mut tasks {
+        assert_eq!(child.wait().unwrap().code(), Some(7));
+        let final_report = lab.resource(id, true, 0);
+        assert_eq!(final_report["collecting"], false);
+        assert_eq!(final_report["trace"]["provisional"], false);
+        assert_eq!(final_report["current"]["logical_bytes"], *mb * M);
+        assert_eq!(final_report["summary"]["last_process_count"], 0);
+        assert!(final_report["summary"]["last_after_ms"].as_u64().unwrap() >= 2000);
+        let stored = lab.home(id).join("trace.json");
+        let mut invalid = final_report["trace"].clone();
+        invalid["provisional"] = json!(true);
+        fs::write(stored, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        lab.resource(id, false, 3);
+    }
+}
+
+#[test]
+fn default_is_bounded_and_new_switches_are_strict() {
+    let lab = Lab::new();
+    for bad in [
+        "0",
+        "1",
+        "3601",
+        "-2",
+        "+4",
+        "1.5",
+        "inf",
+        "18446744073709551616",
+    ] {
+        lab.call(&["run", "--watch", bad, "--", "absent.exe"], 2);
+    }
+    lab.call(
+        &["run", "--watch", "4", "--watch", "3", "--", "absent.exe"],
+        2,
+    );
+    lab.call(&["trace", "../tmp", "--json"], 2);
+    let id = Uuid::new_v4().to_string();
+    lab.call(&["trace", &id, "--now", "--now", "--json"], 2);
+    lab.call(&["trace", &id, "--deep", "--json"], 2);
+    lab.resource(&id, false, 3);
+    assert!(!lab.base.join("TaskFoot").exists());
+    let id = lab.wrap(
+        &[],
+        &[
+            "--file",
+            "a.txt",
+            "9",
+            "--work-file",
+            "b.txt",
+            "17",
+            "--exit",
+            "7",
+        ],
+        7,
+    );
+    let x = lab.resource(&id, false, 0);
+    assert_eq!(x["trace"]["watch_seconds"], 2);
+    assert_eq!(x["summary"]["post_samples"], 1);
+    assert_eq!(x["summary"]["last_process_count"], 0);
+    assert_eq!(x["summary"]["growing_at_end"], 0);
+    assert_eq!(x["summary"]["signals"], json!([]));
+    assert!(x["current"].is_null());
+    assert_eq!(x["trace"]["points"][0]["disk"]["logical_bytes"], 26);
+    let y = lab.resource(&id, true, 0);
+    assert_eq!(y["current"]["work_bytes"], 17);
+    assert_eq!(y["logical_delta_bytes"], 0);
+    assert!(y["summary"]["post_logical_delta_bytes"].is_null());
+}
+
+#[test]
+fn a_busy_job_sums_simultaneous_samples_without_merging_process_histories() {
+    let lab = Lab::new();
+    let id = lab.wrap(
+        &["--watch", "7"],
+        &["--child-ms", "3500", "--signal", "--sleep-ms", "2100"],
+        0,
+    );
+    let v = lab.resource(&id, false, 0);
+    assert!(lab.home(&id).join("tmp/child-finished").is_file());
+    let s = &v["summary"];
+    assert_eq!(s["max_sampled_process_count"], 2);
+    assert_eq!(s["last_process_count"], 0);
+    assert_eq!(s["signals"].as_array().unwrap().len(), 2);
+    assert_ne!(s["signals"][0]["instance"], s["signals"][1]["instance"]);
+    assert_eq!(s["growing_at_end"], 0);
+    let points = v["trace"]["points"].as_array().unwrap();
+    for k in ["private_bytes", "working_set_bytes"] {
+        let maximum = points
+            .iter()
+            .map(|p| {
+                p["memory"]["processes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|m| m[k].as_u64().unwrap())
+                    .sum::<u64>()
+            })
+            .max()
+            .unwrap();
+        let field = if k == "private_bytes" {
+            "max_sampled_private_bytes"
+        } else {
+            "max_sampled_working_set_sum_bytes"
+        };
+        assert_eq!(s[field], maximum);
+        assert!(maximum > 0);
+    }
+}
+
+#[test]
+fn running_samples_and_private_arguments_never_leak_into_a_trace() {
+    let lab = Lab::new();
+    let id = lab.wrap(
+        &["--watch", "30"],
+        &["--work-file", PRIVATE, "714", "--sleep-ms", "1740"],
+        0,
+    );
+    let x = lab.resource(&id, true, 0);
+    assert_eq!(x["trace"]["points"][0]["after_exit"], false);
+    assert_eq!(x["trace"]["points"][0]["memory"]["process_count"], 1);
+    assert_eq!(x["trace"]["points"][0]["disk"]["work_bytes"], 714);
+    assert_eq!(x["summary"]["post_samples"], 1);
+    assert_eq!(x["summary"]["last_process_count"], 0);
+    assert_eq!(x["summary"]["signals"][0]["trend"], "insufficient");
+    assert_eq!(x["summary"]["signals"][0]["present_at_end"], false);
+    let path = lab.home(&id).join("trace.json");
+    assert!(!fs::read_to_string(&path).unwrap().contains(PRIVATE));
+    let mut bad = x["trace"].clone();
+    bad["points"][0]["memory"]["private_bytes"] = json!(1);
+    fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+    assert_eq!(lab.resource(&id, false, 3)["error"], "invalid_history");
+    lab.call(&["show", &id, "--json"], 0);
+    let mut bad = x["trace"].clone();
+    bad["run_id"] = json!(Uuid::new_v4());
+    fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+    lab.resource(&id, true, 3);
+    fs::rename(&path, lab.base.join("injected.json")).unwrap();
+    let legacy = lab.resource(&id, true, 4);
+    assert!(legacy["summary"].is_null() && legacy["trace"].is_null());
+    assert!(legacy["logical_delta_bytes"].is_null());
+    assert_eq!(legacy["current"]["logical_bytes"], 714);
+}
+
+#[test]
+fn recheck_changes_and_shared_storage_are_identity_bound() {
+    let lab = Lab::new();
+    let id = lab.wrap(
+        &[],
+        &[
+            "--file",
+            "payload.zip",
+            "262144",
+            "--work-file",
+            "out",
+            "17",
+        ],
+        0,
+    );
+    let root = lab.home(&id);
+    let read = || fs::read(root.join("trace.json")).unwrap();
+    let original = read();
+    let work = root.join("work");
+    let escape = work.join("other");
+    fs::create_dir(&escape).unwrap();
+    let outside = lab.base.join("unregistered");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("sentinel"), [7; 98]).unwrap();
+    junction::link(&lab.base, &escape, &outside);
+    let skipped = lab.resource(&id, true, 4);
+    assert!(
+        skipped["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("reparse_skipped"))
+    );
+    assert!(
+        skipped["logical_delta_bytes"].is_null() && skipped["current"]["logical_bytes"].is_null()
+    );
+    assert_eq!(fs::read(outside.join("sentinel")).unwrap(), [7; 98]);
+    fs::remove_dir(&escape).unwrap(); // Remove only our fixture's junction.
+    fs::hard_link(root.join("tmp/payload.zip"), work.join("alias")).unwrap();
+    fs::create_dir(root.join("outside")).unwrap();
+    fs::write(root.join("outside/untracked"), [0u8; 999]).unwrap();
+    let linked = lab.resource(&id, true, 0);
+    assert_eq!(linked["current"]["shared"], true);
+    assert_eq!(linked["current"]["logical_bytes"], 262144 + 17);
+    assert_eq!(linked["logical_delta_bytes"], 0);
+    assert!(linked["current"]["temp_bytes"].is_null() && linked["current"]["work_bytes"].is_null());
+    fs::write(work.join("increase"), [1; 456]).unwrap();
+    assert_eq!(lab.resource(&id, true, 0)["logical_delta_bytes"], 456);
+    fs::rename(work.join("alias"), lab.base.join("saved-a")).unwrap();
+    fs::rename(root.join("tmp/payload.zip"), lab.base.join("saved-b")).unwrap();
+    assert_eq!(
+        lab.resource(&id, true, 0)["logical_delta_bytes"],
+        456 - 262144
+    );
+    fs::rename(&work, lab.base.join("old-work")).unwrap();
+    for replaced in [false, true] {
+        if replaced {
+            fs::create_dir(&work).unwrap()
+        }
+        let x = lab.resource(&id, true, 4);
+        assert!(x["logical_delta_bytes"].is_null() && x["allocated_delta_bytes"].is_null());
+        assert!(x["current"]["logical_bytes"].is_null());
+        assert!(
+            x["warnings"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("identity_changed"))
+        );
+    }
+    assert_eq!(original, read());
+    lab.resource(&id, false, 0);
+}
+
+#[test]
+fn real_jobs_distinguish_exit_release_stable_and_growth() {
+    let threads = ["exit", "release", "stable", "growth", "scratch"].map(|case| {
+        thread::spawn(move || {
+            let lab = Lab::new();
+            let id = lab.wrap(
+                &["--watch", "12"],
+                &["--resource-case", case, "--exit", "7"],
+                7,
+            );
+            let x = lab.resource(&id, true, 0);
+            let summary = &x["summary"];
+            assert_eq!(x["remaining_at_grace"], 1);
+            let history = lab.call(&["history", "--json"], 0);
+            let text = std::str::from_utf8(&history.stdout).unwrap();
+            assert!(!text.contains("合成 probe.exe") && !text.contains("\"pid\""));
+            let v: Value = serde_json::from_str(text).unwrap();
+            let preview = &v["rows"][0]["resources"];
+            assert_eq!(preview["growth_before_exit"], case == "growth");
+            assert_eq!(preview["last_process_count"], 0);
+            assert_eq!(preview["logical_bytes"], x["current"]["logical_bytes"]);
+            assert_eq!(summary["last_process_count"], 0);
+            assert_eq!(summary["growing_at_end"], 0);
+            let signal = &summary["signals"][0];
+            assert_eq!(signal["present_at_end"], false);
+            let trend = match case {
+                "exit" => "insufficient",
+                "release" => "declined",
+                "stable" | "scratch" => "stable",
+                _ => "growing",
+            };
+            assert_eq!(signal["trend"], trend, "{case}: {summary}");
+            let (end, high) = match case {
+                "growth" => (16 * M, 16 * M),
+                "scratch" => (M, 12 * M),
+                _ => (8 * M, 8 * M),
+            };
+            assert_eq!(
+                summary["post_logical_delta_bytes"],
+                end as i64 - (8 * M) as i64
+            );
+            assert_eq!(summary["max_sampled_logical_bytes"], high);
+            assert_eq!(x["current"]["logical_bytes"], end);
+            assert_eq!(x["logical_delta_bytes"], 0);
+            assert_eq!(x["trace"]["points"][0]["disk"]["logical_bytes"], 8 * M);
+            assert!(
+                x["trace"]["points"][0]["memory"]["private_bytes"]
+                    .as_u64()
+                    .unwrap()
+                    >= 16 * M
+            );
+            assert!(
+                x["trace"]["points"][0]["memory"]["working_set_sum_bytes"]
+                    .as_u64()
+                    .unwrap()
+                    > 0
+            );
+            assert!(
+                x["holds"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("live_descendant"))
+            );
+            let r = lab.call(&["show", &id, "--json"], 0);
+            let original: Value = serde_json::from_slice(&r.stdout).unwrap();
+            assert_eq!(original["process"]["exit_code"], 7);
+            assert_eq!(original["process"]["remaining"][0]["pid"], signal["pid"]);
+            assert_eq!(original["scan"]["logical_bytes"], 8 * M);
+            if case == "growth" {
+                assert!(signal["growth_bytes"].as_u64().unwrap() >= 15 * M);
+                assert!(signal["growth_span_ms"].as_u64().unwrap() >= 7800);
+            }
+            id
+        })
+    });
+    let ids: std::collections::HashSet<_> =
+        threads.into_iter().map(|t| t.join().unwrap()).collect();
+    assert_eq!(ids.len(), 5);
+}
+
+#[test]
+fn growth_alert_is_a_snapshot_and_never_claims_current_liveness() {
+    let lab = Lab::new();
+    let id = lab.wrap(&["--watch", "10"], &["--resource-case", "growth"], 0);
+    let data = lab.resource(&id, false, 0);
+    let path = lab.home(&id).join("tmp/sample-finished");
+    let start = Instant::now();
+    while !path.exists() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(data["summary"]["growing_at_end"], 1);
+    assert_eq!(data["summary"]["last_process_count"], 1);
+    assert_eq!(data["summary"]["signals"][0]["present_at_end"], true);
+    assert_eq!(data["summary"]["growth_rule"]["min_growth_bytes"], 8 * M);
+    let then = lab.resource(&id, true, 0);
+    assert_eq!(data["summary"], then["summary"]);
+    assert_eq!(then["temp_delta_bytes"], 0);
+    let text = String::from_utf8(lab.call(&["trace", &id, "--now"], 0).stdout).unwrap();
+    assert!(
+        text.contains("建议排查")
+            && text.contains("不能据此确认内存泄漏")
+            && text.contains("历史快照")
+    );
+    assert!(!text.contains("可以删除"));
+    lab.call(&["plan", &id, "--json"], 4);
+}
+
+#[test]
+fn large_tree_backoff_keeps_sampling_memory_and_never_invents_a_delta() {
+    let lab = Lab::new();
+    let bulk = lab.base.join("large");
+    fs::create_dir(&bulk).unwrap();
+    for i in 0..20_010 {
+        fs::File::create_new(bulk.join(i.to_string())).unwrap();
+    }
+    fs::write(bulk.join("known-size"), [9; 700]).unwrap();
+    let mut child = lab
+        .command()
+        .args(["run", "--brief", "--"])
+        .arg(support::probe())
+        .args(["--sleep-ms", "5500"])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    let mut err = BufReader::new(child.stderr.take().unwrap());
+    err.read_line(&mut line).unwrap();
+    let id = line
+        .split_whitespace()
+        .find_map(|s| Uuid::parse_str(s).ok())
+        .unwrap()
+        .to_string();
+    let work = lab.home(&id).join("work");
+    directory_id(&work).unwrap();
+    fs::rename(bulk, work.join("bulk")).unwrap();
+    assert!(child.wait().unwrap().success());
+    let value = lab.resource(&id, true, 4);
+    assert_eq!(value["current"]["logical_bytes"], 700);
+    assert_eq!(value["current"]["work_bytes"], 700);
+    assert!(value["logical_delta_bytes"].is_null() && value["allocated_delta_bytes"].is_null());
+    let samples = value["trace"]["points"].as_array().unwrap();
+    let warn = |p: &Value, code: &str| {
+        p["disk"]["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(code))
+    };
+    assert!(warn(samples.last().unwrap(), "scan_limit"));
+    assert!(samples.iter().any(|p| warn(p, "disk_backoff")
+        && p["disk"]["logical_bytes"].is_null()
+        && p["memory"]["private_bytes"].as_u64().is_some_and(|n| n > 0)));
+    assert!(value["summary"]["observed_logical_delta_bytes"].is_null());
+}

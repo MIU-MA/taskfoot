@@ -9,6 +9,8 @@ use std::{
 };
 use taskfoot::disk::directory_id;
 use uuid::Uuid;
+#[path = "support/trace_fixture.rs"]
+mod trace_fixture;
 
 const MIB: u64 = 1024 * 1024;
 fn specimen(dir: &Path, n: u64, archive: bool) -> io::Result<()> {
@@ -60,15 +62,116 @@ fn child(large: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// A separate sample report contains only names and sizes we generated.
+fn page_example(bin: &Path, root: &Path, output: &Path, mode: &str) -> io::Result<()> {
+    let input = root.join("synthetic-temp");
+    fs::create_dir(&input)?;
+    for (path, kib) in [
+        ("review-75/base/node_modules/parser/data.bin", 8192),
+        ("review-75/head/node_modules/codegen/payload.bin", 4096),
+        ("review-75/head/src/demo.ts", 8),
+        ("review-75/head/.env.demo", 4),
+        ("review-75/head/node_modules/demo.sqlite", 2048),
+        ("review-75/交付包.tar.gz", 65536),
+        ("review-75/build.log", 2048),
+        ("review-75/test-results.json", 512),
+        ("扩展安装包/extension-a.vsix", 12288),
+        ("扩展安装包/extension-b.vsix", 8192),
+        ("扩展安装包/tools.msi", 4096),
+        ("日志 & 转储/build.log", 7168),
+        ("日志 & 转储/test.log", 6144),
+        ("日志 & 转储/process.dmp", 4096),
+        ("review-88/node_modules/index.bin", 10240),
+        ("review-88/package.json", 2),
+        ("review-88/package-lock.json", 128),
+        ("update-setup.exe", 7168),
+        ("旧备份.zip", 4096),
+    ] {
+        let file = input.join(path);
+        fs::create_dir_all(file.parent().unwrap())?;
+        fs::File::create_new(file)?.set_len(kib * 1024)?;
+    }
+    let command = |action: &str| {
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(root)
+            .env("LOCALAPPDATA", root)
+            .env("TEMP", root)
+            .env("TMP", root)
+            .args([action, "--top", "5", "--by-allocated", "--json", "--root"])
+            .arg(&input);
+        cmd
+    };
+    let log = input.join("日志 & 转储/build.log");
+    if mode == "scan" {
+        let file = fs::File::options().write(true).open(&log)?;
+        file.set_len(8 << 20)?;
+        let result = command("scan")
+            .args(["--space", "--out"])
+            .arg(output)
+            .output()?;
+        let v: Value = serde_json::from_slice(&result.stdout)?;
+        if !result.status.success()
+            || v["written"] != true
+            || v["review_bytes"] != 86 * MIB
+            || v.get("checks").is_some()
+            || root.join("TaskFoot").exists()
+        {
+            return Err(io::Error::other("合成盘点结果与预期不符"));
+        }
+        println!(
+            "合成盘点    仅元数据 · 未检查文件占用 · 未登记任务\n离线报告    {}",
+            output.display()
+        );
+        return Ok(());
+    }
+    let baseline = command("baseline").output()?;
+    let before: Value = serde_json::from_slice(&baseline.stdout)?;
+    if !baseline.status.success() || before["complete"] != true {
+        return Err(io::Error::other("无法登记合成基线"));
+    }
+    fs::File::options()
+        .write(true)
+        .open(&log)?
+        .set_len(8 << 20)?;
+    let _open = fs::File::open(&log)?;
+    let result = command("review")
+        .args(["--space", "--since", "latest"])
+        .arg("--out")
+        .arg(output)
+        .output()?;
+    let v: Value = serde_json::from_slice(&result.stdout)?;
+    let changed = v["checks"]["items"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["path"] == "日志 & 转储"));
+    if result.status.code() != Some(4)
+        || v["written"] != true
+        || v["baseline"]["baseline_id"] != before["baseline_id"]
+        || !changed.is_some_and(|r| {
+            r["history"]["decrease_bytes"] == -(1 << 20)
+                && r["probe"]["busy_logical_bytes"] == 8 * MIB
+        })
+        || v["checks"]["truncated"] != true
+        || v["checks"]["busy_files"] != 1
+        || !v["deletion"]["safe_bytes"].is_null()
+    {
+        return Err(io::Error::other("合成报告的计量、占用或输出与预期不符"));
+    }
+    println!(
+        "合成复核    显示前 5 处 · 日志增长 1 MiB · 1 条共享冲突 · 安全删除量未知\n离线报告    {}",
+        output.display()
+    );
+    Ok(())
+}
 fn main() -> io::Result<()> {
-    match env::args().nth(1).as_deref() {
+    let mode = env::args().nth(1);
+    match mode.as_deref() {
         Some("sleep") => {
             thread::sleep(Duration::from_secs(8));
             return Ok(());
         }
         Some("large") => return child(true),
         Some("small") => return child(false),
-        None => (),
+        None | Some("scan" | "review" | "--trace") => (),
         _ => return Err(io::ErrorKind::InvalidInput.into()),
     }
     let me = env::current_exe()?;
@@ -77,11 +180,35 @@ fn main() -> io::Result<()> {
         bin = me.parent().unwrap().with_file_name("taskfoot.exe");
     }
     assert!(bin.is_file(), "请先构建或将 taskfoot.exe 放在 demo.exe 旁");
+    if mode.as_deref() == Some("--trace") {
+        let gui = bin.with_file_name("taskfoot-gui.exe");
+        println!("合成演示约 12 秒。子进程自行退出后，请观察内存和目录留存。");
+        println!("可切换指标并复测磁盘。关闭演示窗口后只移除本轮合成样本。");
+        return trace_fixture::run(&gui, |root, project, id, _| {
+            let status = trace_fixture::command(&gui, root, project)
+                .args(["--trace", &id.to_string()])
+                .status()?;
+            if !status.success() {
+                return Err(io::Error::other("演示界面未正常结束"));
+            }
+            Ok(())
+        });
+    }
     let cwd = env::current_dir()?;
     directory_id(&cwd)?;
     let root = cwd.join(format!("taskfoot-demo-{}", Uuid::new_v4()));
     fs::create_dir(&root)?;
     let original = directory_id(&root)?;
+    if let Some(mode) = mode {
+        let output = cwd.join(format!("taskfoot-{mode}-{}.html", Uuid::new_v4()));
+        let result = page_example(&bin, &root, &output, &mode);
+        if directory_id(&root)? == original {
+            fs::remove_dir_all(&root)?;
+        } else {
+            return Err(io::Error::other("合成目录已变化，请保留现场"));
+        }
+        return result;
+    }
     let command = || {
         let mut c = Command::new(&bin);
         c.current_dir(&root)
@@ -111,6 +238,28 @@ fn main() -> io::Result<()> {
             .success()
     );
 
+    let saved = command()
+        .args(["baseline", "--json", "--root"])
+        .arg(&old)
+        .output()?;
+    assert!(saved.status.success());
+    let baseline: Value = serde_json::from_slice(&saved.stdout)?;
+    fs::rename(old.join("demo.tar.gz"), root.join("kept-archive.tar.gz"))?;
+    let measured = command()
+        .args([
+            "changes",
+            "--since",
+            baseline["baseline_id"].as_str().unwrap(),
+            "--json",
+            "--root",
+        ])
+        .arg(&old)
+        .output()?;
+    let diff: Value = serde_json::from_slice(&measured.stdout)?;
+    assert!(measured.status.success());
+    assert_eq!(diff["decrease_bytes"], 64 * MIB);
+    assert_eq!(diff["items"][0]["state"], "not_seen");
+    println!("手动复查    原目录减少 64 MiB · 归档仍在同一卷，原依赖位置仍可核对。");
     println!("\n2 / 3   并行启动两个 review-75");
     let launch = |mode: &str| {
         command()
@@ -199,6 +348,7 @@ fn main() -> io::Result<()> {
     assert_eq!(item["path"], "node_modules/.vite/deps");
     assert_eq!(item["bytes"], MIB);
     let token = item["confirmation"].as_str().unwrap();
+    let before = json("audit", &small_id, 0)?;
     for (action, state, decrease) in [("quarantine", "isolated", MIB), ("restore", "restored", 0)] {
         let out = command()
             .args([action, &small_id, "--confirm", token, "--json"])
@@ -208,8 +358,12 @@ fn main() -> io::Result<()> {
         assert_eq!(result["items"][0]["state"], state);
         assert_eq!(result["released_bytes"], 0);
         assert_eq!(json("verify", &small_id, 0)?["decrease_bytes"], decrease);
+        let now = json("audit", &small_id, 0)?;
+        assert_eq!(now["logical_bytes"], before["logical_bytes"]);
+        assert_eq!(now["held_bytes"], decrease);
+        assert_eq!(now["work"]["current_bytes"], 128 * 1024);
     }
-    println!("小任务      隔离 1 MiB 缓存后恢复到原位置 · 释放 0 B");
+    println!("小任务      隔离 1 MiB 缓存后恢复到原位置 · audit 实测登记区总量不变 · 释放 0 B");
     println!("大任务      等待合成子进程自行退出，再移出归档并替换目录。");
     thread::sleep(Duration::from_secs(7));
     assert_eq!(original, directory_id(&root)?);

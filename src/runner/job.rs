@@ -10,7 +10,7 @@ use std::{
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
-    Foundation::ERROR_MORE_DATA,
+    Foundation::{ERROR_MORE_DATA, FILETIME, WAIT_TIMEOUT},
     System::{
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
@@ -19,11 +19,22 @@ use windows_sys::Win32::{
             JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation,
             QueryInformationJobObject,
         },
-        Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
+        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+        Threading::{
+            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            QueryFullProcessImageNameW, WaitForSingleObject,
+        },
     },
 };
 
-pub(super) struct Job(OwnedHandle);
+pub(crate) struct Job(OwnedHandle);
+
+pub(crate) struct Reading {
+    pub born: u64,
+    pub name: Option<String>,
+    pub private_bytes: u64,
+    pub working_set_bytes: u64,
+}
 
 impl Job {
     pub(super) fn new() -> Option<Self> {
@@ -88,7 +99,7 @@ impl Job {
         (ok != 0).then_some(info.PeakJobMemoryUsed as u64)
     }
 
-    fn pids(&self) -> Option<Vec<u32>> {
+    pub(crate) fn pids(&self) -> Option<Vec<u32>> {
         // Two DWORD counts followed by a variable-length ULONG_PTR array.
         const HEADER: usize = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList);
         const WORDS: usize = HEADER / size_of::<usize>();
@@ -128,8 +139,9 @@ impl Job {
         None
     }
 
-    fn name(&self, pid: u32) -> Option<String> {
-        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    fn member(&self, pid: u32, wait: bool) -> Option<OwnedHandle> {
+        let access = PROCESS_QUERY_LIMITED_INFORMATION | if wait { PROCESS_SYNCHRONIZE } else { 0 };
+        let raw = unsafe { OpenProcess(access, 0, pid) };
         if raw.is_null() {
             return None;
         }
@@ -143,6 +155,14 @@ impl Job {
         {
             return None;
         }
+        Some(process)
+    }
+
+    fn name(&self, pid: u32) -> Option<String> {
+        Self::image(&self.member(pid, false)?)
+    }
+
+    fn image(process: &OwnedHandle) -> Option<String> {
         let mut path = vec![0u16; 32_768];
         let mut len = path.len() as u32;
         if unsafe {
@@ -152,12 +172,39 @@ impl Job {
             return None;
         }
         let image = OsString::from_wide(path.get(..len as usize)?);
-        Some(
-            Path::new(&image)
-                .file_name()?
-                .to_string_lossy()
-                .into_owned(),
-        )
+        let name = Path::new(&image).file_name()?.to_str()?;
+        crate::disk::valid_location(name).then(|| name.to_owned())
+    }
+
+    /// All reads use one membership-checked handle. Do not query a PID
+    /// from disk, and never interpret an exited process as a zero-byte one.
+    pub(crate) fn reading(&self, pid: u32) -> Option<Reading> {
+        let member = self.member(pid, true)?;
+        let raw = member.as_raw_handle();
+        let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
+        counters.cb = size_of_val(&counters) as u32;
+        let mut created = FILETIME::default();
+        let mut exited = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        // SAFETY: both APIs borrow the handle. cb describes the complete
+        // EX structure and all four FILETIMEs are independent out pointers.
+        if unsafe { GetProcessMemoryInfo(raw, (&raw mut counters).cast(), counters.cb) } == 0
+            || unsafe { GetProcessTimes(raw, &mut created, &mut exited, &mut kernel, &mut user) }
+                == 0
+            // ExitTime is undefined while the process is alive. Only a zero-time
+            // wait on this membership-checked process handle proves it unsignalled.
+            || unsafe { WaitForSingleObject(raw, 0) } != WAIT_TIMEOUT
+        {
+            return None;
+        }
+        let born = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+        (born != 0).then(|| Reading {
+            born,
+            name: Self::image(&member),
+            private_bytes: counters.PrivateUsage as u64,
+            working_set_bytes: counters.WorkingSetSize as u64,
+        })
     }
 }
 

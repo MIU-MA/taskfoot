@@ -1,0 +1,257 @@
+{
+  "schema_version": 1,
+  "run_id": "a1fcc01c-f5b6-413a-b2fe-7a068d1d91a0",
+  "source": "command",
+  "label": "memory-lab",
+  "complete": true,
+  "collecting": false,
+  "peak_commit_bytes": 18030592,
+  "remaining_at_grace": 1,
+  "recorded_temp": {
+    "complete": true,
+    "logical_bytes": 8388608,
+    "review_bytes": 8388608,
+    "protected_bytes": 0,
+    "other_bytes": 0,
+    "skipped_entries": 0,
+    "warnings": []
+  },
+  "recorded_work": {
+    "complete": true,
+    "logical_bytes": 0,
+    "review_bytes": 0,
+    "protected_bytes": 0,
+    "other_bytes": 0,
+    "skipped_entries": 0,
+    "warnings": []
+  },
+  "holds": [
+    "live_descendant",
+    "reference_unresolved"
+  ],
+  "trace": {
+    "schema_version": 1,
+    "provisional": false,
+    "run_id": "a1fcc01c-f5b6-413a-b2fe-7a068d1d91a0",
+    "root_elapsed_ms": 40,
+    "watch_seconds": 12,
+    "coarsened": false,
+    "sampler_failed": false,
+    "points": [
+      {
+        "after_exit": true,
+        "gap_before": false,
+        "offset_ms": 2000,
+        "memory": {
+          "process_count": 1,
+          "private_bytes": 17338368,
+          "working_set_sum_bytes": 20578304,
+          "processes": [
+            {
+              "instance": 1,
+              "pid": 29036,
+              "name": "self_probe.exe",
+              "private_bytes": 17338368,
+              "working_set_bytes": 20578304
+            }
+          ]
+        },
+        "disk": {
+          "logical_bytes": 8388608,
+          "allocated_bytes": 9830400,
+          "temp_bytes": 8388608,
+          "work_bytes": 0,
+          "shared": false,
+          "warnings": []
+        }
+      },
+      {
+        "after_exit": true,
+        "gap_before": false,
+        "offset_ms": 4000,
+        "memory": {
+          "process_count": 1,
+          "private_bytes": 21544960,
+          "working_set_sum_bytes": 24776704,
+          "processes": [
+            {
+              "instance": 1,
+              "pid": 29036,
+              "name": "self_probe.exe",
+              "private_bytes": 21544960,
+              "working_set_bytes": 24776704
+            }
+          ]
+        },
+        "disk": {
+          "logical_bytes": 10485760,
+          "allocated_bytes": 15400960,
+          "temp_bytes": 10485760,
+          "work_bytes": 0,
+          "shared": false,
+          "warnings": []
+        }
+      },
+      {
+        "after_exit": true,
+        "gap_before": false,
+        "offset_ms": 6000,
+        "memory": {
+          "process_count": 1,
+          "private_bytes": 25751552,
+          "working_set_sum_bytes": 28975104,
+          "processes": [
+            {
+              "instance": 1,
+              "pid": 29036,
+              "name": "self_probe.exe",
+              "private_bytes": 25751552,
+              "working_set_bytes": 28975104
+            }
+          ]
+        },
+        "disk": {
+          "logical_bytes": 12582912,
+          "allocated_bytes": 15400960,
+          "temp_bytes": 12582912,
+          "work_bytes": 0,
+          "shared": false,
+          "warnings": []
+        }
+      },
+      {
+        "after_exit": true,
+        "gap_before": false,
+        "offset_ms": 8000,
+        "memory": {
+          "process_count": 1,
+          "private_bytes": 29958144,
+          "working_set_sum_bytes": 33173504,
+          "processes": [
+            {
+              "instance": 1,
+              "pid": 29036,
+              "name": "self_probe.exe",
+              "private_bytes": 29958144,
+              "working_set_bytes": 33173504
+            }
+          ]
+        },
+        "disk": {
+          "logical_bytes": 14680064,
+          "allocated_bytes": 15400960,
+          "temp_bytes": 14680064,
+          "work_bytes": 0,
+          "shared": false,
+          "warnings": []
+        }
+      },
+      {
+        "after_exit": true,
+        "gap_before": false,
+        "offset_ms": 10000,
+        "memory": {
+          "process_count": 1,
+          "private_bytes": 34164736,
+          "working_set_sum_bytes": 37371904,
+          "processes": [
+            {
+              "instance": 1,
+              "pid": 29036,
+              "name": "self_probe.exe",
+              "private_bytes": 34164736,
+              "working_set_bytes": 37371904
+            }
+          ]
+        },
+        "disk": {
+          "logical_bytes": 16777216,
+          "allocated_bytes": 18067456,
+          "temp_bytes": 16777216,
+          "work_bytes": 0,
+          "shared": false,
+          "warnings": []
+        }
+      },
+      {
+        "after_exit": true,
+        "gap_before": false,
+        "offset_ms": 12000,
+        "memory": {
+          "process_count": 0,
+          "private_bytes": 0,
+          "working_set_sum_bytes": 0,
+          "processes": []
+        },
+        "disk": {
+          "logical_bytes": 16777216,
+          "allocated_bytes": 16777216,
+          "temp_bytes": 16777216,
+          "work_bytes": 0,
+          "shared": false,
+          "warnings": []
+        }
+      }
+    ]
+  },
+  "summary": {
+    "growth_rule": {
+      "consecutive_steps": 4,
+      "min_step_bytes": 262144,
+      "min_growth_bytes": 8388608,
+      "min_duration_ms": 7800,
+      "floor_groups": 4,
+      "samples_per_group": 3,
+      "min_floor_step_bytes": 1048576,
+      "min_floor_duration_ms": 60000
+    },
+    "samples": 6,
+    "post_samples": 6,
+    "last_after_ms": 12000,
+    "last_process_count": 0,
+    "last_private_bytes": 0,
+    "last_working_set_sum_bytes": 0,
+    "max_sampled_process_count": 1,
+    "max_sampled_private_bytes": 34164736,
+    "max_sampled_working_set_sum_bytes": 37371904,
+    "max_sampled_logical_bytes": 16777216,
+    "max_sampled_allocated_bytes": 18067456,
+    "growing_at_end": 0,
+    "rising_floor_at_end": 0,
+    "growth_before_exit": true,
+    "observed_logical_delta_bytes": 8388608,
+    "observed_allocated_delta_bytes": 6946816,
+    "post_logical_delta_bytes": 8388608,
+    "post_allocated_delta_bytes": 6946816,
+    "signals": [
+      {
+        "instance": 1,
+        "pid": 29036,
+        "name": "self_probe.exe",
+        "trend": "growing",
+        "samples": 5,
+        "span_ms": 8000,
+        "first_bytes": 17338368,
+        "last_bytes": 34164736,
+        "max_bytes": 34164736,
+        "growth_bytes": 16826368,
+        "growth_span_ms": 8000,
+        "floor_rise": null,
+        "present_at_end": false
+      }
+    ]
+  },
+  "current": {
+    "logical_bytes": 16777216,
+    "allocated_bytes": 16777216,
+    "temp_bytes": 16777216,
+    "work_bytes": 0,
+    "shared": false,
+    "warnings": []
+  },
+  "logical_delta_bytes": 0,
+  "allocated_delta_bytes": 0,
+  "temp_delta_bytes": 0,
+  "work_delta_bytes": 0,
+  "warnings": []
+}

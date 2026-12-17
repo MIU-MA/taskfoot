@@ -8,27 +8,52 @@ pub const VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION_MINOR"),
     env!("CARGO_PKG_VERSION_PATCH")
 );
-pub const HELP: &str = " · Windows 本地任务盘点
-  taskfoot scan --root <dir> [--deep] [--top N] [--space] [--details] [--json]
+pub const HELP: &str = " · Windows 任务内存与磁盘追踪
+  taskfoot run [--label <name>] [--watch 2..3600] [--cargo-target] [--brief] -- <exe> [args…]
+  taskfoot trace <run-id> [--now] [--json]
+  taskfoot scan --root <dir> [--deep] [--top N] [--space [--by-allocated] [--out <new.html>]] [--details] [--json]
                 [--max-entries N] [--max-seconds N]
-  taskfoot run [--label <name>] [--cargo-target] -- <exe> [args…]
+  taskfoot scan --brief --root <dir> [--top 0..128] [--deep] [--by-allocated]
   taskfoot show <run-id> [--json]
   taskfoot verify <run-id> [--json]
   taskfoot review --root <dir> [--top 1..128] [--json]
+                  [--space [--by-allocated] [--probe-seconds 1..30] [--since <baseline-id|latest>] [--out <new.html>]]
+  taskfoot baseline --root <dir> [--top 1..128] [--by-allocated] [--json]
+  taskfoot baselines --root <dir> [--top 1..128] [--json]
+  taskfoot changes --root <dir> --since <baseline-id|latest> [--json]
   taskfoot bill <run-id> [--json]
+  taskfoot audit [--top 1..128 | <run-id>] [--json]
   taskfoot history [--limit 1..500] [--json]
   taskfoot dashboard --out <new.html> [--limit 1..500] [--json]
-  taskfoot connect codex [--install]
+  taskfoot connect status [--json]
+  taskfoot connect setup
+  taskfoot connect codex [--install | --merge | --disable]
+  taskfoot connect orca [--prepare | --disable]
   taskfoot hook codex|orca   (宿主通过 stdin 传递单个事件)
   taskfoot plan <run-id> [--json]
   taskfoot vault [--json]
   taskfoot quarantine <run-id> --confirm <token> [--json]
   taskfoot restore <run-id> --confirm <token> [--json]
 review 检查 Git、缓存特征和文件共享冲突，只读。plan 预览每处确认码。
+review --space 复核留存最大的几个位置，短暂检查文件占用和保护原因，不运行 Git。
+加 --since 对照手动保存的基线，按当前排行查看变化，未入选过的位置可能早已存在。
+加 --out 导出到盘点范围外的本地新文件。含相对名称，请在分享前复核。
+baseline 在本机保存手动盘点摘要。changes 核对同一目录与原排行，重扫不改写基线。
+baselines 列出同一目录的基线，--since latest 选择其中最新的一份。
+connect setup 为当前项目准备两种接入，已有其他 Codex 配置时暂停。不会自动批准宿主权限。
+connect orca --prepare 登记当前工作区并生成本地插件。请在 Orca 中核对、安装并授权。
+connect codex 预览当前项目配置。安装仅新建，显式合并或停用时会在 .codex 内保留原件。需在宿主中审核。
 history 显示最近 30 条记录。dashboard 导出离线图表，默认 100 条，不覆盖已有文件。
+audit 重新计量所有任务登记目录。加编号分列临时、工作、隔离和记录文件。
 隔离仅限 run 自建目录下通过复核的缓存，同卷移动不释放空间。vault 列出已隔离目录。
+scan --brief 只列留存排行和保留建议，默认前 5 处。不能与 --json、--out 或 --details 合用。
 scan 按顶层目录汇总，根下归档单列。默认前 10 处，--top 0 仅看摘要，--details 另列单项和保护明细。
---space 另列所有文件的留存排行，含未分类及受保护内容，不能据此删除。
+scan --space --out 仅导出元数据排行（前 1 至 128 处），不做文件占用探测，不运行 Git。
+--space 另列留存排行和未分类构成，加 --details 查看未分类大文件（最多 128 项）。类型线索不能证明可删除。
+--by-allocated 改按 NTFS 报告的文件分配量排序。分类与复核量仍按文件长度，不推算删除收益。
+run 自动采样作业内存，保留根命令退出 2 秒时的快照。--watch N 同步观测到退出后 N 秒，作业清空时提前结束。
+trace 在运行中查看最近采样，结束后查看历史走势。--now 只读复测登记目录。不按旧 PID 查询当前进程。
+run --brief 缩短终端摘要，仍保存完整账单。可用 taskfoot bill <run-id> 或 taskfoot-gui --bill <run-id> 查看。
 run --cargo-target 仅为这次运行设置 CARGO_TARGET_DIR 到独立工作目录，可能触发重编译。
 默认最多 20 万项或 30 秒，--deep 最多 100 万项或 120 秒。自定义上限为 100 万项和 300 秒。
 仅观察指定目录或任务专用 TEMP/TMP。复核量不等于可释放空间。
@@ -60,6 +85,13 @@ pub struct DirectoryId {
     pub file_id: [u8; 16],
 }
 
+/// Only the canonical hyphenated form reaches the local history store.
+pub fn parse_id(s: &std::ffi::OsStr) -> Option<Uuid> {
+    let s = s.to_str()?;
+    let id = Uuid::parse_str(s).ok()?;
+    id.to_string().eq_ignore_ascii_case(s).then_some(id)
+}
+
 pub struct RunSpec {
     pub run_id: Uuid,
     pub exe: OsString,
@@ -67,6 +99,17 @@ pub struct RunSpec {
 }
 
 pub type Warning = String; // stable snake_case codes only, never raw OS errors or paths
+
+/// Reject terminal escapes, line breaks, and Unicode controls that can
+/// reverse the apparent order of extensions or hide part of a displayed name.
+pub fn safe_display(text: &str) -> bool {
+    !text.chars().any(|c| {
+        c.is_control()
+            || matches!(c,
+        '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' |
+        '\u{2028}'..='\u{202e}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+    })
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {

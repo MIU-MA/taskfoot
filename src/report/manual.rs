@@ -38,8 +38,9 @@ fn local(stamp: Option<&str>) -> String {
 
 fn quoted(path: &Path) -> Option<String> {
     let s = path.to_str()?;
-    if s.chars()
-        .any(|c| c.is_control() || matches!(c, '\u{2018}'..='\u{201b}'))
+    if !taskfoot::contracts::safe_display(s)
+        || s.chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2018}'..='\u{201b}'))
     {
         return None;
     }
@@ -72,6 +73,9 @@ fn retry(options: &ScanOptions, report: &Inventory) -> Option<String> {
     if options.space {
         flags.push_str(" --space");
     }
+    if options.by_allocated {
+        flags.push_str(" --by-allocated");
+    }
     let Some((exe, root)) = std::env::current_exe()
         .ok()
         .and_then(|exe| quoted(&exe))
@@ -99,6 +103,73 @@ fn scan_warning(code: &str) -> &str {
     }
 }
 
+/// One line per ranked location. Name comes last so even a very long
+/// filename cannot push the warning past the end of a clipped line.
+fn brief(report: &Inventory, options: &ScanOptions, status: &str) -> String {
+    let s = &report.scan;
+    let stats = &report.stats;
+    let mut out = format!(
+        "仅指定目录 · 归属未知 · {status} · 已查看 {} 项，跳过 {} 项\n文件长度 {} · 待复核 {} · 受保护 {} · 未分类 {}\n",
+        stats.entries_seen,
+        s.skipped_entries,
+        size(s.logical_bytes),
+        size(s.review_bytes),
+        size(s.protected_bytes),
+        size(s.other_bytes)
+    );
+    for warning in &s.warnings {
+        if warning != "scan_limit" {
+            let _ = writeln!(out, "注意  {}", scan_warning(warning));
+        }
+    }
+    if let Some(a) = stats.allocation
+        && options.by_allocated
+        && a.unknown_files > 0
+    {
+        let _ = writeln!(
+            out,
+            "注意  {} 个文件的 NTFS 分配量未知，不能按零计。",
+            a.unknown_files
+        );
+    }
+    if !report.space.is_empty() {
+        let metric = if options.by_allocated {
+            "按 NTFS 分配量"
+        } else {
+            "按文件长度"
+        };
+        let _ = writeln!(out, "{metric}排序 · 前 {} 处", report.space.len());
+        for (i, row) in report.space.iter().enumerate() {
+            let bytes = if options.by_allocated {
+                row.allocated_bytes
+            } else {
+                Some(row.logical_bytes())
+            };
+            let amount = bytes.map_or_else(|| "未知".into(), size);
+            let tip = crate::locations::summary(row).label();
+            // The translated hints only use Han and ASCII characters.
+            let columns = tip
+                .chars()
+                .map(|ch| if ch.is_ascii() { 1 } else { 2 })
+                .sum::<usize>();
+            let pad = " ".repeat(21usize.saturating_sub(columns));
+            let _ = writeln!(
+                out,
+                "{:>2}.  {amount:>11}   {tip}{pad} 「{}」",
+                i + 1,
+                row.path
+            );
+        }
+    } else if options.top > 0 {
+        out.push_str("已观察范围内没有可列出的位置。\n");
+    }
+    out.push_str("未检查占用。复核量不等于可释放空间，请勿整目录删除。\n");
+    if !s.complete {
+        out.push_str("结果不完整，请保留现状。去掉 --brief 并加 --space 查看详细依据。\n");
+    }
+    out
+}
+
 pub fn inventory(report: &Inventory, options: &ScanOptions) -> String {
     let s = &report.scan;
     let stats = &report.stats;
@@ -115,6 +186,9 @@ pub fn inventory(report: &Inventory, options: &ScanOptions) -> String {
     } else {
         "扫描不完整，以下仅为已观察下界"
     };
+    if options.brief {
+        return brief(report, options, status);
+    }
     let _ = writeln!(out, "范围        仅指定目录 · 归属未知 · {status}");
     let _ = writeln!(
         out,
@@ -129,6 +203,13 @@ pub fn inventory(report: &Inventory, options: &ScanOptions) -> String {
         "目录留存    {} 文件内容，按文件身份去重",
         size(s.logical_bytes)
     );
+    if let Some(a) = stats.allocation {
+        let _ = writeln!(
+            out,
+            "NTFS 分配   {} · 仅计已观察的默认数据流，不能推算可释放量",
+            super::allocation(a)
+        );
+    }
     let _ = writeln!(
         out,
         "值得复核    {}    依赖 {}（{} 组） · 归档 {}（{} 个）",
@@ -177,23 +258,79 @@ pub fn inventory(report: &Inventory, options: &ScanOptions) -> String {
     }
     out.push_str("复核量不等于可释放空间。未检查进程占用，请勿整体处理上层目录。\n");
     out.push_str("删除判断    归属和用途无法由扫描证明，不能确认可安全删除的大小。\n");
+    if !stats.other_types.is_empty() {
+        let n = stats.other_types.iter().map(|t| t.files).sum::<u64>();
+        let vague = stats
+            .other_types
+            .iter()
+            .filter(|t| t.kind.ambiguous())
+            .map(|t| t.bytes)
+            .sum();
+        let _ = writeln!(
+            out,
+            "\n未分类构成  {n} 个文件 · 其中 {} 缺少明确类型线索。仅据名称推测，全部保留。",
+            size(vague)
+        );
+        for t in stats
+            .other_types
+            .iter()
+            .take(if options.details { usize::MAX } else { 4 })
+        {
+            let _ = writeln!(
+                out,
+                "  {}  {} · {} 个 · 最大 {}",
+                t.kind.label(),
+                size(t.bytes),
+                t.files,
+                size(t.largest_bytes)
+            );
+        }
+    }
     if options.space && !report.space.is_empty() {
         let _ = writeln!(
             out,
-            "\n留存排行    前 {} 处 · 含复核项，不能与下方清单相加。未分类及受保护内容请保留。",
+            "\n留存排行    按{}排序的前 {} 处 · 含复核项，不能与下方清单相加。未分类及受保护内容请保留。",
+            if options.by_allocated {
+                "NTFS 分配量"
+            } else {
+                "文件长度"
+            },
             report.space.len()
         );
         for (i, row) in report.space.iter().enumerate() {
+            let (primary, detail) = super::space_sizes(row, options.by_allocated);
             let _ = writeln!(
                 out,
-                "{:>2}. {}  {}\n    复核 {} · 保护 {} · 未分类 {}",
+                "{:>2}. {}  {}  · {} 个文件 · 最近修改 {}\n    复核 {} · 保护 {} · 未分类 {}",
                 i + 1,
-                size(row.logical_bytes()),
+                primary,
                 row.path,
+                row.file_count,
+                local(row.modified_at.as_deref()),
                 size(row.review_bytes()),
                 size(row.protected_bytes()),
                 size(row.other_bytes())
             );
+            let _ = writeln!(out, "    {detail}");
+            if !row.other_types.is_empty() {
+                let labels = row
+                    .other_types
+                    .iter()
+                    .take(3)
+                    .map(|t| format!("{} {}（{} 个）", t.kind.label(), size(t.bytes), t.files))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                let _ = writeln!(out, "    未分类构成  {labels}");
+            }
+            if !row.protected_by_reason.is_empty() {
+                let reasons = row
+                    .protected_by_reason
+                    .keys()
+                    .map(|code| explain(code))
+                    .collect::<Vec<_>>()
+                    .join("、");
+                let _ = writeln!(out, "    保留  {reasons}");
+            }
             if !row.warnings.is_empty() {
                 let _ = writeln!(
                     out,
@@ -306,6 +443,23 @@ pub fn inventory(report: &Inventory, options: &ScanOptions) -> String {
             );
         }
     } else if options.details {
+        if !report.other_files.is_empty() {
+            let _ = writeln!(
+                out,
+                "\n未分类大文件  前 {} 项 · 已计入总量，仅供定位",
+                report.other_files.len()
+            );
+            for f in &report.other_files {
+                let _ = writeln!(
+                    out,
+                    "  {}  {}  {}  {}",
+                    size(f.bytes),
+                    f.path,
+                    f.kind.label(),
+                    local(f.modified_at.as_deref())
+                );
+            }
+        }
         if !s.findings.is_empty() {
             let _ = writeln!(
                 out,
@@ -345,7 +499,8 @@ pub fn inventory(report: &Inventory, options: &ScanOptions) -> String {
                 explain(&p.reason)
             );
         }
-    } else if !s.findings.is_empty() || !s.protections.is_empty() {
+    } else if !s.findings.is_empty() || !s.protections.is_empty() || !report.other_files.is_empty()
+    {
         out.push_str("\n查看单项和保护明细可加 --details，导出可加 --json。\n");
     }
     out

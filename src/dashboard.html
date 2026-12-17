@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; connect-src 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-__TASKFOOT_NONCE__'; style-src 'unsafe-inline'; base-uri 'none'; connect-src 'none'; form-action 'none'">
 <title>TaskFoot · 任务资源账单</title>
 <style>
 :root{--bg:#f2f5f6;--ink:#132d36;--soft:#58717b;--border:#dce5e8;--deep:#0c343e;--teal:#007b72;--mint:#c1f2de;--green:#006a56;--amber:#955113;--red:#ab4135;--mono:"Cascadia Mono",Consolas,monospace}
@@ -111,7 +111,7 @@ footer{margin:22px auto 30px!important;color:#5b727b;font-size:12px}
 </main>
 <footer class="wrap">数据来自本机历史，时间按浏览器所在时区显示。文件逻辑长度不代表可回收空间。此页面不联网，不执行隔离或恢复操作。</footer>
 <script id="data" type="application/json">__TASKFOOT_JSON__</script>
-<script>
+<script nonce="__TASKFOOT_NONCE__">
 'use strict'
 const byId = id => document.getElementById(id)
 const db = JSON.parse(byId('data').textContent)
@@ -176,7 +176,9 @@ function showDetails(){
     line.firstChild.prepend(dot)
     dir.append(line)
   }
-  dir.append(pair('独立工作目录',amount(r.work)),node('p',info[r.scope]))
+  const scope = r.scope !== 'session_snapshot' ? info[r.scope] :
+    (r.codex_turns ? '按 Codex 回合结算。' : '终端状态快照，启动时也可能触发。')+'多条快照可共用同一目录，请勿相加。'
+  dir.append(pair('独立工作目录',amount(r.work)),node('p',scope))
   const proc=node('section')
   proc.append(node('h3','进程快照'),pair('根进程退出码',r.exit_code??'未知'),
     pair('作业 CPU 时间',duration(r.cpu_ms)),pair('作业峰值提交内存',bytes(r.peak_commit_bytes)),

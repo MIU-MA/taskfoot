@@ -136,15 +136,24 @@ impl Node {
         if directory && list {
             access |= FILE_LIST_DIRECTORY;
         }
-        // Pin directory names until their subtrees have been handled. Files
-        // need only attribute access, even if another handle denies data reads.
+        // Normal scans pin directory names. A running task must remain free
+        // to rename its own scratch directories while we sample them.
         let share = match mode {
+            Access::Sample => FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             Access::Metadata => {
                 FILE_SHARE_READ | FILE_SHARE_WRITE | if directory { 0 } else { FILE_SHARE_DELETE }
             }
             Access::Test => {
                 // Check sharing without reading data. Never request write access.
                 access |= FILE_READ_DATA;
+                0
+            }
+            Access::ReadConfig => {
+                access |= FILE_READ_DATA;
+                FILE_SHARE_READ
+            }
+            Access::EditConfig => {
+                access |= FILE_READ_DATA | DELETE;
                 0
             }
             Access::Rename => {
@@ -171,6 +180,10 @@ impl Node {
         }
         // SAFETY: successful NtOpenFile transfers one owned handle.
         let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        Self::from_file(handle, directory)
+    }
+
+    pub(super) fn from_file(handle: OwnedHandle, directory: bool) -> io::Result<Self> {
         let basic = info!(handle, FileBasicInfo, FILE_BASIC_INFO);
         let standard = info!(handle, FileStandardInfo, FILE_STANDARD_INFO);
         let identity = info!(handle, FileIdInfo, FILE_ID_INFO);
@@ -192,6 +205,26 @@ impl Node {
             basic,
             standard,
         })
+    }
+
+    pub(super) fn config_contents(&self, limit: usize) -> io::Result<Vec<u8>> {
+        use std::io::Read;
+        if self.standard.NumberOfLinks != 1
+            || self.standard.Directory
+            || self.standard.EndOfFile as u64 > limit as u64
+            || skip_reason(self.basic.FileAttributes).is_some()
+            || self.extra_stream()?
+        {
+            return Err(invalid());
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::from(self.handle.try_clone()?)
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as i64 != self.standard.EndOfFile {
+            return Err(invalid());
+        }
+        Ok(bytes)
     }
 
     pub fn child(&self, entry: &Entry) -> io::Result<Self> {
@@ -224,6 +257,19 @@ impl Node {
         Ok(child)
     }
 
+    /// Query the same pinned, non-reparse default stream. FileStandardInfo
+    /// alone can describe the logical extent of a sparse or compressed file.
+    pub(super) fn allocation(&self) -> io::Result<i64> {
+        let bytes = if self.basic.FileAttributes
+            & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED)
+            != 0
+        {
+            info!(self.handle, FileCompressionInfo, FILE_COMPRESSION_INFO).CompressedFileSize
+        } else {
+            self.standard.AllocationSize
+        };
+        if bytes < 0 { Err(invalid()) } else { Ok(bytes) }
+    }
     pub fn changed(&self) -> io::Result<bool> {
         let now = info!(self.handle, FileBasicInfo, FILE_BASIC_INFO);
         Ok(now.ChangeTime != self.basic.ChangeTime
@@ -270,7 +316,7 @@ impl Node {
         Ok(!name.iter().copied().eq("::$DATA".encode_utf16()))
     }
 
-    /// Source is the exact directory opened with Access::Rename. The caller
+    /// Source is the exact object opened with DELETE access. The caller
     /// pins both parents through this call. Windows must refuse a collision.
     pub(super) fn rename_to(&self, parent: &Root, name: &str) -> io::Result<()> {
         if !valid_name(name)
@@ -452,14 +498,17 @@ impl Node {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Access {
     Metadata,
+    Sample,
     Test,
     Rename,
+    ReadConfig,
+    EditConfig,
 }
 
 pub(super) struct Entry {
     pub name: String,
     pub attrs: u32,
-    file_id: [u8; 16],
+    pub file_id: [u8; 16],
 }
 
 pub(super) fn valid_name(name: &str) -> bool {
@@ -483,7 +532,7 @@ pub(super) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && !name.ends_with([' ', '.'])
         && !name.contains(['\\', '/', ':', '<', '>', '"', '|', '?', '*'])
-        && !name.chars().any(char::is_control)
+        && crate::contracts::safe_display(name)
 }
 
 fn check_scope(path: &Path) -> io::Result<()> {
@@ -525,6 +574,10 @@ pub(super) struct Root {
 }
 
 impl Root {
+    pub(super) fn contains_id(&self, id: DirectoryId) -> bool {
+        self.node.id == id || self.ancestors.iter().any(|n| n.id == id)
+    }
+
     /// Check pinned components from the approved root downwards only.
     /// Treat an inaccessible marker (even an empty .git directory) as a hold.
     pub(super) fn marker_free(&self, base: DirectoryId) -> bool {

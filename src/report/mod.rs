@@ -128,6 +128,33 @@ pub fn tool_memory(m: Option<taskfoot::memory::ToolMemory>) -> String {
     }
 }
 
+pub fn allocation(data: taskfoot::disk::Allocation) -> String {
+    let value = match data.bytes() {
+        Some(bytes) => size(bytes),
+        None => format!(
+            "未知（已计 {}，另有 {} 个文件无法核验）",
+            size(data.known_bytes),
+            data.unknown_files
+        ),
+    };
+    if data.sparse_files + data.compressed_files == 0 {
+        value
+    } else {
+        format!(
+            "{value} · 稀疏 {} 个 · 压缩 {} 个",
+            data.sparse_files, data.compressed_files
+        )
+    }
+}
+pub fn space_sizes(row: &taskfoot::disk::SpaceRow, by_allocated: bool) -> (String, String) {
+    let logical = size(row.logical_bytes());
+    let allocated = format!("NTFS 分配 {}", allocation(row.allocation()));
+    if by_allocated {
+        (allocated, format!("文件长度 {logical}，分类按长度"))
+    } else {
+        (logical, allocated)
+    }
+}
 pub fn explain(code: &str) -> &str {
     match code {
         "unknown_processes" => "作业内进程状态未知",
@@ -150,13 +177,16 @@ pub fn explain(code: &str) -> &str {
         "incomplete_tree" => "条目不完整，可能遗漏保护标志",
         "identity_changed" => "原目录缺失、不可访问或身份发生变化",
         "scan_failed" => "目录无法计量",
+        "allocation_unavailable" => "部分文件分配量未知，分配量排行可能不完整",
         "history_partial" => "原任务观测不完整，请核对首次报告",
         "interrupted" => "任务未完成或收集中断，尚无最终报告",
         "dependency_tree" => "最外层 node_modules 目录中的依赖文件",
         "large_archive" => "至少 64 MiB 的归档，可能含唯一成果",
         "shared_file" => "共享硬链接，按身份只计一次",
         "database" => "数据库或伴随文件",
-        "source" => "项目源码",
+        "source" => "项目源码或依赖清单",
+        "credentials" => "可能含密钥、证书或凭据",
+        "backup" => "疑似备份或数据库导出",
         "output" | "outputs" => "交付目录",
         "environment" => "环境配置文件",
         "git" => "Git 项目数据",

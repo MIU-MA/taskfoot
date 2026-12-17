@@ -2,15 +2,15 @@
 // Run after "cargo build --locked --bin taskfoot --example taskfoot_probe".
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
+import { fixtureEnv, stdio } from './fixture-host.mjs'
 import { once } from 'node:events'
 import {
-  closeSync, existsSync, ftruncateSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync,
+  closeSync, copyFileSync, existsSync, ftruncateSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync,
   realpathSync, rmSync, writeFileSync
 } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
-import { fileURLToPath } from 'node:url'
-import activate from '../integrations/orca/worker.mjs'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const project = dirname(dirname(fileURLToPath(import.meta.url)))
 const target = join(project, 'target')
@@ -38,9 +38,9 @@ function setSize(path, bytes) {
   const fd = openSync(path, 'wx')
   try { ftruncateSync(fd, bytes) } finally { closeSync(fd) }
 }
-function run(params, input, code = 0) {
+function run(params, input, code = 0, directory = cwd, options = {}) {
   const p = spawnSync(bin, params, {
-    cwd, windowsHide: true, encoding: 'utf8',
+    cwd: directory, ...options, windowsHide: true, encoding: 'utf8',
     input: input && JSON.stringify(input)
   })
   assert.equal(p.status, code, p.stderr || p.error?.message)
@@ -56,14 +56,45 @@ function command(label, options, code = 0) {
 async function checkOrca() {
   // The actual plugin worker and executable are used unmodified. Substitute
   // only the Orca host, workspace, event inputs and private plugin storage.
+  const rightDir = join(local, '合成 peer')
+  const blocked = join(local, 'not registered')
+  const toolDir = join(local, '可信 工具')
+  for (const path of [rightDir, blocked, toolDir]) mkdirSync(path)
+  const installed = join(toolDir, 'taskfoot.exe')
+  copyFileSync(bin, installed)
+  const use = (directory, ...args) => {
+    const p = spawnSync(installed, args, { cwd: directory, windowsHide: true, encoding: 'utf8' })
+    assert.equal(p.status, 0, p.stderr)
+    return p.stdout
+  }
+  const state = dir => JSON.parse(use(dir, 'connect', 'status', '--json')).orca
+  const prepare = dir => use(dir, 'connect', 'orca', '--prepare')
+  prepare(cwd)
+  prepare(rightDir)
+  prepare(cwd)
+  const packages = join(local, 'TaskFoot', 'plugins')
+  const entries = readdirSync(packages)
+  assert.equal(entries.length, 1)
+  assert.match(entries[0], /^[0-9a-f-]{36}$/)
+  const pkg = join(packages, entries[0])
+  const worker = join(pkg, 'worker.mjs')
+  const manifest = JSON.parse(readFileSync(join(pkg, 'orca-plugin.json')))
+  assert(!manifest.contributes.settings)
+  assert.deepEqual(manifest.capabilities.map(x => x.kind), ['workspace:read', 'agent:read', 'storage:own'])
+  assert(!readFileSync(worker, 'utf8').includes('合成 work'))
+  assert.equal(state(cwd).configuration, 'prepared')
+  assert.equal(state(blocked).configuration, 'missing')
+  const { default: activate } = await import(pathToFileURL(worker).href)
   activate({
     hooks: { on: (key, fn) => { hooks[key] = fn } },
     events: { on: (key, fn) => { events[key] = fn } },
     log: msg => notes.push(msg),
     host: { async call(method, { key, value }) {
       switch (method) {
-        case 'settings.get': return { settings: { binary: bin, workspace: cwd } }
-        case 'workspace.list': return { workspaces: [{ id: 'w1', hostId: 'local', path: cwd }] }
+        case 'workspace.list': return { workspaces: [
+          { id: 'w1', hostId: 'local', path: cwd }, { id: 'w2', hostId: 'local', path: rightDir },
+          { id: 'other', hostId: 'local', path: blocked }, { id: 'remote', hostId: 'ssh:test', path: cwd }
+        ] }
         case 'storage.set': storage.set(key, value); return {}
         case 'storage.get': return { value: storage.get(key) }
         case 'storage.delete': storage.delete(key); return {}
@@ -71,12 +102,22 @@ async function checkOrca() {
       }
     } }
   })
-  const start = terminalId => hooks['agent.launch.before'](
-    { terminalId, workspaceId: 'w1', command: marker, env: { SENTINEL: marker } }, e => e.env)
+  const workspace = id => id === 'right' ? 'w2' : 'w1'
+  const start = (terminalId, workspaceId = workspace(terminalId)) => hooks['agent.launch.before'](
+    { terminalId, workspaceId, command: marker, env: { SENTINEL: marker } }, e => e.env)
   const status = (terminalId, state, t) => events['agent.status.changed']({
-    terminalId, workspaceListId: 'w1', receivedAt: t, state, mainAgent: { state, outcome: 'success' }
+    terminalId, workspaceListId: workspace(terminalId), receivedAt: t, state, mainAgent: { state, outcome: 'success' }
   })
+  assert.equal(await start('excluded', 'other'), undefined)
+  assert.equal(await start('remote', 'remote'), undefined)
+  use(rightDir, 'connect', 'orca', '--disable')
+  assert.equal(state(rightDir).configuration, 'disabled')
+  assert.equal(await start('right'), undefined)
+  assert.equal(state(cwd).configuration, 'prepared')
+  prepare(rightDir)
+  const began = performance.now()
   const [left, right] = await Promise.all([start('left'), start('right')])
+  const launchTime = Math.round(performance.now() - began)
   assert(left && right, notes.join('\n'))
   assert.notEqual(left.TASKFOOT_RUN_ID, right.TASKFOOT_RUN_ID)
   for (const [i, env] of [left, right].entries()) {
@@ -91,6 +132,12 @@ async function checkOrca() {
     setSize(join(deps, 'test.bin'), [3, 7][i] * mib)
     setSize(join(env.TASKFOOT_WORK_DIR, 'extra.bin'), [1, 4][i] * mib)
   }
+  // The same Codex turn gets no second ledger when it inherits this binding.
+  for (const hook_event_name of ['UserPromptSubmit', 'Stop']) {
+    const p = run(['hook', 'codex'], { hook_event_name, session_id: marker,
+      turn_id: 'wrapped', cwd }, 0, cwd, { env: { ...process.env, ...left } })
+    assert.deepEqual(JSON.parse(p.stdout), {})
+  }
   const before = Date.now()
   await Promise.all([status('left', 'done', before), status('right', 'done', before)])
   await status('left', 'working', before + 1)
@@ -104,7 +151,21 @@ async function checkOrca() {
   assert.deepEqual(rows.map(x => x.temp.logical_bytes / mib).sort((a, b) => a - b), [3, 7, 12])
   assert(rows.every(x => x.remaining == null && x.scope === 'session_snapshot'))
   assert.equal(cli('bill', left.TASKFOOT_RUN_ID).temp.logical_bytes, 3 * mib)
-  console.log('Orca   two terminals, three snapshots, duplicate done ignored')
+  assert.equal(state(cwd).latest.temp_bytes, 12 * mib)
+  assert.equal(state(rightDir).latest.temp_bytes, 7 * mib)
+  // Existing grants must not silently transfer to a replacement directory.
+  renameSync(rightDir, join(local, 'moved peer'))
+  mkdirSync(rightDir)
+  assert.equal(await start('swapped', 'w2'), undefined)
+  assert.equal(notes.length, 4)
+  // A changed executable must not be started, even under the approved name.
+  renameSync(installed, join(toolDir, 'saved.exe'))
+  writeFileSync(installed, 'changed fixture', { flag: 'wx' })
+  assert.equal(await start('changed'), undefined)
+  assert.equal(notes.length, 5)
+  assert.equal(cli('history').found, 3)
+  console.log('Orca   prepared worker, 2 projects, 3 snapshots, no duplicate Codex turn, ' +
+    'disabled/remote/replaced refused, parallel launch ' + launchTime + ' ms')
 }
 
 function checkCodex() {
@@ -138,18 +199,18 @@ async function checkDiscovery(exe) {
   mkdirSync(home)
   const preview = run(['connect', 'codex']).stdout
   writeFileSync(join(home, 'hooks.json'), preview, { flag: 'wx' })
-  const host = spawn(exe, ['app-server', '--stdio'], {
+  const host = spawn(exe, stdio, {
     cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
-    env: { CODEX_HOME: home, SystemRoot: process.env.SystemRoot, PATH: process.env.PATH,
-      TEMP: local, TMP: local, USERPROFILE: home, LOCALAPPDATA: local, APPDATA: local }
+    env: fixtureEnv(home, local, local)
   })
-  const closed = once(host, 'close')
+  // Wait for the app-server itself. Other child tools can outlive its pipe.
+  const exited = once(host, 'exit')
   const reader = createInterface({ input: host.stdout })
   const send = msg => host.stdin.write(JSON.stringify(msg) + '\n')
   const timer = setTimeout(() => host.stdin.end(), 15000)
   let answer
   try {
-    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'taskfoot_test', title: 'TaskFoot', version: '0.3.10' }, capabilities: { experimentalApi: true } } })
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'taskfoot_test', title: 'TaskFoot', version: '0.3.40' }, capabilities: { experimentalApi: true } } })
     for await (const line of reader) {
       const item = JSON.parse(line)
       if (item.id === 1) {
@@ -164,7 +225,9 @@ async function checkDiscovery(exe) {
   } finally {
     clearTimeout(timer)
     host.stdin.end()
-    await closed
+    await exited
+    reader.close()
+    host.stdout.destroy()
   }
   assert(answer?.data, 'no hook listing received')
   const list = answer.data.flatMap(entry => entry.hooks)

@@ -64,6 +64,37 @@ struct Fixture {
     entries: u64,
 }
 impl Fixture {
+    /// One heavy top-level branch, representative of a copied workspace.
+    fn nested(large: bool) -> io::Result<Self> {
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+        directory_id(&target)?;
+        let root = target.join(format!("scan-bench-{}", Uuid::new_v4()));
+        fs::create_dir(&root)?;
+        let packages = if large { 1280 } else { 400 };
+        let files = packages * 256;
+        let tree = Self {
+            id: directory_id(&root)?,
+            root,
+            files,
+            entries: files + packages + 6,
+        };
+        let project = tree.root.join("one-project");
+        fs::create_dir(&project)?;
+        let deps = project.join("node_modules");
+        fs::create_dir(&deps)?;
+        for package in 0..packages {
+            let dir = deps.join(format!("package-{package}"));
+            fs::create_dir(&dir)?;
+            for file in 0..256 {
+                fs::File::create_new(dir.join(format!("chunk-{file}.js")))?.set_len(128)?;
+            }
+        }
+        fs::File::create_new(project.join("build.zip"))?.set_len(64 * MIB)?;
+        fs::create_dir(project.join("outputs"))?;
+        fs::File::create_new(project.join("outputs/only.tgz"))?.set_len(64 * MIB)?;
+        fs::File::create_new(project.join("note"))?.set_len(4)?;
+        Ok(tree)
+    }
     fn new(large: bool) -> io::Result<Self> {
         let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
         directory_id(&target)?;
@@ -141,6 +172,12 @@ impl Fixture {
             if !stats.is_null() {
                 assert_eq!(stats["entries_seen"], self.entries);
             }
+            if label.starts_with("nested-") {
+                assert_eq!(result["space"][0]["path"], "one-project");
+                assert_eq!(result["space"][0]["logical_bytes"], result["logical_bytes"]);
+                assert_eq!(result["space"][0]["review_bytes"], result["review_bytes"]);
+                assert_eq!(result["review_groups"][0]["finding_count"], 2);
+            }
         } else {
             assert_eq!(status.code(), Some(4));
             assert_eq!(result["complete"], false);
@@ -173,11 +210,14 @@ impl Drop for Fixture {
 }
 fn main() -> io::Result<()> {
     let mut large = false;
+    let mut nested = false;
     let mut baseline = None;
     let mut args = env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--large" {
             large = true
+        } else if arg == "--nested" {
+            nested = true
         } else if arg == "--baseline" {
             baseline = Some(PathBuf::from(
                 args.next().expect("supply the baseline taskfoot.exe"),
@@ -194,6 +234,25 @@ fn main() -> io::Result<()> {
         cli.is_file(),
         "build taskfoot.exe in the same profile first"
     );
+    if nested {
+        let tree = Fixture::nested(large)?;
+        println!("nested_synthetic_entries={}", tree.entries);
+        for round in 1..=3 {
+            let flags = ["--deep", "--space"];
+            if let Some(old) = &baseline
+                && round % 2 == 1
+            {
+                tree.measure(old, "nested-old", &flags, true)?;
+            }
+            tree.measure(&cli, "nested-current", &flags, true)?;
+            if let Some(old) = &baseline
+                && round % 2 == 0
+            {
+                tree.measure(old, "nested-old", &flags, true)?;
+            }
+        }
+        return Ok(());
+    }
     let tree = Fixture::new(large)?;
     println!("synthetic_entries={}", tree.entries);
     if large {

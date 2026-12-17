@@ -12,40 +12,45 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 #[derive(Serialize)]
-struct Row {
-    run_id: Uuid,
-    label: String,
-    started_at: String,
-    source: Source,
-    outcome: Outcome,
-    scope: &'static str,
-    elapsed_ms: Option<u64>,
-    exit_code: Option<u32>,
-    cpu_ms: Option<u64>,
-    peak_commit_bytes: Option<u64>,
-    tool_memory: Option<taskfoot::memory::ToolMemory>,
-    remaining: Option<usize>,
-    temp: Option<Usage>,
-    work: Option<Usage>,
-    git_before: Option<String>,
-    git_after: Option<String>,
-    holds: Vec<String>,
-    reasons: Vec<String>,
-    recoverable_count: usize,
+pub struct Row {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resources: Option<crate::trace::Preview>,
+    pub codex_turns: bool,
+    pub run_id: Uuid,
+    pub label: String,
+    pub started_at: String,
+    pub source: Source,
+    pub outcome: Outcome,
+    pub scope: &'static str,
+    pub elapsed_ms: Option<u64>,
+    pub exit_code: Option<u32>,
+    pub cpu_ms: Option<u64>,
+    pub peak_commit_bytes: Option<u64>,
+    pub tool_memory: Option<taskfoot::memory::ToolMemory>,
+    pub remaining: Option<usize>,
+    pub temp: Option<Usage>,
+    pub work: Option<Usage>,
+    pub git_before: Option<String>,
+    pub git_after: Option<String>,
+    pub holds: Vec<String>,
+    pub reasons: Vec<String>,
+    pub recoverable_count: usize,
 }
 #[derive(Serialize)]
-struct Timeline {
-    schema_version: u32,
-    generated_at: String,
-    found: usize,
-    invalid: usize,
-    truncated: bool,
-    rows: Vec<Row>,
+pub struct Timeline {
+    pub schema_version: u32,
+    pub generated_at: String,
+    pub found: usize,
+    pub invalid: usize,
+    pub truncated: bool,
+    pub rows: Vec<Row>,
 }
 
-fn row(id: Uuid) -> io::Result<Row> {
-    let h = store::load(id)?;
+pub(crate) fn row(h: &store::History) -> io::Result<Row> {
+    let id = h.start.run_id;
     let mut out = Row {
+        resources: None,
+        codex_turns: false,
         run_id: id,
         label: h.start.label.clone(),
         started_at: h.start.started_at.clone(),
@@ -66,8 +71,9 @@ fn row(id: Uuid) -> io::Result<Row> {
         reasons: vec![],
         recoverable_count: 0,
     };
-    match ledger::get(&h) {
+    match ledger::get(h) {
         Ok(b) => {
+            out.codex_turns = b.codex_turns;
             out.source = b.source;
             out.outcome = b.outcome;
             out.elapsed_ms = b.elapsed_ms;
@@ -85,7 +91,7 @@ fn row(id: Uuid) -> io::Result<Row> {
             out.recoverable_count = b.recoverable_count;
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            if let Some(report) = h.report {
+            if let Some(report) = &h.report {
                 out.elapsed_ms = Some(report.elapsed_ms);
                 out.exit_code = report.process.exit_code;
                 out.outcome = match report.process.exit_code {
@@ -95,13 +101,14 @@ fn row(id: Uuid) -> io::Result<Row> {
                 };
                 out.cpu_ms = report.process.cpu_ms;
                 out.peak_commit_bytes = report.process.peak_commit_bytes;
-                out.remaining = report.process.remaining.map(|v| v.len());
-                out.holds = report.holds;
+                out.remaining = report.process.remaining.as_ref().map(Vec::len);
+                out.holds = report.holds.clone();
                 out.holds.push("legacy_report".into());
                 out.scope = "legacy_report";
                 out.temp = Some(Usage::from(&report.scan));
             } else {
-                if let Ok(ctx) = ledger::context(&h) {
+                if let Ok(ctx) = ledger::context(h) {
+                    out.codex_turns = ctx.codex_turns;
                     out.source = ctx.origin;
                     out.git_before = Some(ctx.git_before.summary());
                 }
@@ -118,7 +125,7 @@ fn row(id: Uuid) -> io::Result<Row> {
     Ok(out)
 }
 
-fn recent(limit: usize) -> io::Result<Timeline> {
+pub fn recent(limit: usize) -> io::Result<Timeline> {
     let ids = store::list_ids()?;
     let mut data = Timeline {
         schema_version: 1,
@@ -146,7 +153,12 @@ fn recent(limit: usize) -> io::Result<Timeline> {
             data.truncated = true;
             break;
         }
-        if let Ok(r) = row(id) {
+        if let Ok(h) = store::load(id)
+            && let Ok(mut r) = row(&h)
+        {
+            if r.source == Source::Command {
+                r.resources = crate::trace::preview(&h)
+            }
             data.rows.push(r)
         } else {
             data.invalid += 1;
@@ -156,18 +168,7 @@ fn recent(limit: usize) -> io::Result<Timeline> {
 }
 
 fn html(data: &Timeline) -> String {
-    // Data is text, never a fragment of HTML or executable JavaScript. Keep
-    // the inert script node unclosable even for manually edited state files.
-    let json = serde_json::to_string(data)
-        .unwrap()
-        .replace('&', "\\u0026")
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029");
-    include_str!("dashboard.html")
-        .replacen("__TASKFOOT_VERSION__", taskfoot::contracts::VERSION, 1)
-        .replacen("__TASKFOOT_JSON__", &json, 1)
+    crate::offline::html(include_str!("dashboard.html"), data)
 }
 
 pub fn run(limit: usize, out: Option<&Path>, json: bool) -> i32 {
@@ -212,16 +213,21 @@ pub fn run(limit: usize, out: Option<&Path>, json: bool) -> i32 {
             println!("暂无可用记录。使用 taskfoot run 启动命令后再查看。")
         }
         for r in &data.rows {
+            let title = match r.source {
+                Source::Command => format!("命令  {}", r.label),
+                Source::Codex => "Codex 回合 · 建议目录".to_owned(),
+                Source::Orca if r.codex_turns => "Orca 终端 · Codex 回合".to_owned(),
+                Source::Orca => "Orca 状态快照 · 启动时也可能触发".to_owned(),
+            };
             let value = r
                 .temp
                 .as_ref()
                 .map(|t| size(t.review_bytes))
                 .unwrap_or("未知".into());
             println!(
-                "\n{}  {}  {}  {}\n  临时 {} · 复核 {} · 工作 {} · {}\n  {}",
+                "\n{}  {}  {}\n  临时 {} · 复核 {} · 工作 {} · {}\n  {}",
                 r.started_at,
-                ledger::source(r.source),
-                r.label,
+                title,
                 ledger::outcome(r.outcome),
                 ledger::amount(r.temp.as_ref()),
                 value,
@@ -233,11 +239,22 @@ pub fn run(limit: usize, out: Option<&Path>, json: bool) -> i32 {
                 },
                 r.run_id
             );
+            if let Some(v) = &r.resources {
+                println!(
+                    "  {} · 末次文件 {} · NTFS 分配 {} · {} 次采样",
+                    v.state(),
+                    v.logical_bytes.map(size).unwrap_or_else(|| "未知".into()),
+                    v.allocated_bytes.map(size).unwrap_or_else(|| "未知".into()),
+                    v.samples
+                );
+            }
         }
         if data.invalid > 0 {
             println!("另有 {} 条记录无法核验。", data.invalid)
         }
-        println!("\n查看详情用 taskfoot bill <任务编号>，原始记录用 taskfoot show <任务编号>。");
+        println!(
+            "\n资源走势用 taskfoot trace <任务编号>，查看详情用 taskfoot bill <任务编号>，原始记录用 taskfoot show <任务编号>。"
+        );
     }
     if data.invalid == 0 { 0 } else { 4 }
 }

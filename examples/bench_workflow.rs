@@ -1,5 +1,8 @@
 //! Run real, offline Cargo builds in one small synthetic crate. The two
 //! default builds share target; every --cargo-target build gets a fresh one.
+#[path = "support/offline.rs"]
+mod offline;
+use offline::Toolchain;
 use serde_json::Value;
 use std::{
     env, fs, io,
@@ -26,12 +29,20 @@ impl Drop for Fixture {
         }
     }
 }
-fn run(bin: &Path, dir: &Path, case: &str, action: &str, isolated: bool) -> io::Result<()> {
+fn run(
+    tools: &Toolchain,
+    bin: &Path,
+    dir: &Path,
+    case: &str,
+    action: &str,
+    isolated: bool,
+) -> io::Result<()> {
     let workspace = dir.join("project");
     let original = workspace.join("target");
     let state = dir.join(case);
     fs::create_dir(&state)?;
     let mut cmd = Command::new(bin);
+    tools.configure(&mut cmd, &state)?;
     cmd.current_dir(&workspace)
         .env("LOCALAPPDATA", &state)
         .env("TEMP", &state)
@@ -39,7 +50,6 @@ fn run(bin: &Path, dir: &Path, case: &str, action: &str, isolated: bool) -> io::
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
         .env_remove("CARGO_BUILD_BUILD_DIR")
-        .env("CARGO_NET_OFFLINE", "true")
         .args(["run", "--label", case]);
     if isolated {
         cmd.arg("--cargo-target");
@@ -95,6 +105,7 @@ fn run(bin: &Path, dir: &Path, case: &str, action: &str, isolated: bool) -> io::
     Ok(())
 }
 fn main() -> io::Result<()> {
+    let tools = Toolchain::current(false)?;
     let bin = env::current_exe()?
         .parent()
         .unwrap()
@@ -139,7 +150,7 @@ fn process_batch() {
         ("build-isolated-2", "build", true),
         ("test-isolated", "test", true),
     ] {
-        run(&bin, &root, label, action, isolated)?;
+        run(&tools, &bin, &root, label, action, isolated)?;
     }
     Ok(())
 }

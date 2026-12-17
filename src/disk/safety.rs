@@ -1,7 +1,9 @@
 //! Metadata-only probes. No data reads, shell commands or path-based deletes.
 //! Only the two cache layouts below can produce a quarantine receipt.
+mod locations;
 use super::ntfs::{self, Access, Node};
 use crate::contracts::{DirectoryId, Kind, ScanResult, Scope};
+pub use locations::{LocationProbe, probe_location, probe_locations};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -30,6 +32,12 @@ pub struct Seal {
 }
 
 impl Seal {
+    /// Match a reviewed directory identity only. This is not a substitute for
+    /// the fresh content-layout and sharing tests before a restore.
+    pub fn matches_held(&self, actual: DirectoryId) -> bool {
+        valid_receipt(self) && self.directory == actual
+    }
+
     pub fn held_at(&self, home: &Path, run: Uuid) -> bool {
         let path = home.join(format!("held-{}", self.token(run)));
         valid_receipt(self) && super::directory_id(&path).is_ok_and(|id| id == self.directory)
@@ -96,7 +104,10 @@ pub fn valid_receipt(s: &Seal) -> bool {
             .any(|&(layout, kind)| suffix == layout && s.kind == kind)
         && matches!(
             super::rules::Group::root(Path::new(base)),
+            // Older versions issued receipts below these names. The fresh
+            // scan blocks isolation, but restoring to the original is allowed.
             super::rules::Group::Other
+                | super::rules::Group::Protected(_, "credentials" | "backup")
         )
 }
 
@@ -178,7 +189,7 @@ struct Manifest {
     bundle: bool,
 }
 
-fn artifact(kind: &str, path: &str, is_dir: bool) -> bool {
+fn artifact(kind: &str, path: &str, is_dir: bool, siblings: &[ntfs::Entry]) -> bool {
     if kind == "dependency" {
         return true;
     }
@@ -196,12 +207,28 @@ fn artifact(kind: &str, path: &str, is_dir: bool) -> bool {
         return false;
     }
     if kind == "vite" {
-        return !is_dir
-            && !path.contains('/')
-            && (matches!(path, "package.json" | "_metadata.json")
-                || [".js", ".mjs", ".js.map", ".mjs.map"]
-                    .iter()
-                    .any(|ext| path.ends_with(ext)));
+        if is_dir || path.contains('/') {
+            return false;
+        }
+        if matches!(path, "package.json" | "_metadata.json")
+            || [".js", ".mjs", ".js.map", ".mjs.map"]
+                .iter()
+                .any(|ext| path.ends_with(ext))
+        {
+            return true;
+        }
+        // Only accept companion assets beside a same-stem JS bundle. They
+        // cannot establish a cache by themselves, even with _metadata.json.
+        return [".css", ".css.map", ".wasm", ".cjs", ".cjs.map"]
+            .iter()
+            .find_map(|ext| path.strip_suffix(ext))
+            .is_some_and(|stem| {
+                !stem.is_empty()
+                    && [".js", ".mjs"].iter().any(|ext| {
+                        let bundle = format!("{stem}{ext}");
+                        siblings.binary_search_by(|e| e.name.cmp(&bundle)).is_ok()
+                    })
+            });
     }
     if kind != "prisma" {
         return false;
@@ -232,7 +259,16 @@ fn artifact(kind: &str, path: &str, is_dir: bool) -> bool {
     matches!(
         n,
         "query-engine" | "libquery-engine" | "schema-engine" | "migration-engine" | "prisma-fmt"
-    )
+    ) || (parts[2] == "windows"
+        && matches!(
+            n,
+            "query-engine.exe"
+                | "schema-engine.exe"
+                | "migration-engine.exe"
+                | "prisma-fmt.exe"
+                | "query_engine.dll.node"
+                | "libquery_engine.dll.node"
+        ))
 }
 
 fn check_cache_object(node: &Node) -> Check<()> {
@@ -291,21 +327,23 @@ fn walk(
         return Err(why);
     }
     items.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-    for entry in items {
+    for entry in &items {
         if Instant::now() >= budget.deadline {
             return Err("probe_limit");
         }
         let directory = entry.attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
-        let child = node.checked_child(&entry, Access::Test).map_err(cause)?;
+        let child = node.checked_child(entry, Access::Test).map_err(cause)?;
         if let Some(reason) = ntfs::skip_reason(child.basic.FileAttributes) {
             return Err(reason);
         }
+        let joined;
         let next = if rel.is_empty() {
-            entry.name
+            entry.name.as_str()
         } else {
-            format!("{rel}/{}", entry.name)
+            joined = format!("{rel}/{}", entry.name);
+            &joined
         };
-        if !artifact(kind, &next, directory) {
+        if !artifact(kind, next, directory, &items) {
             return Err("unexpected_entry");
         }
         manifest.hash.update((next.len() as u64).to_le_bytes());
@@ -320,7 +358,7 @@ fn walk(
         manifest.hash.update(child.basic.ChangeTime.to_le_bytes());
         manifest.hash.update(child.standard.EndOfFile.to_le_bytes());
         if directory {
-            walk(&child, &next, kind, manifest, budget, depth + 1)?;
+            walk(&child, next, kind, manifest, budget, depth + 1)?;
         } else {
             if kind != "dependency" {
                 check_cache_object(&child)?;
@@ -330,7 +368,11 @@ fn walk(
             }
             manifest.recognized |= child.standard.EndOfFile > 0
                 && ((kind == "vite" && next == "_metadata.json")
-                    || (kind == "prisma" && !next.ends_with(".sha256") && !next.ends_with(".gz")));
+                    || (kind == "prisma"
+                        && !next.ends_with(".sha256")
+                        && (!next.ends_with(".gz")
+                            || next.ends_with(".exe.gz")
+                            || next.ends_with(".dll.node.gz"))));
             manifest.bundle |= kind == "vite"
                 && child.standard.EndOfFile > 0
                 && (next.ends_with(".js") || next.ends_with(".mjs"));
@@ -505,12 +547,21 @@ fn inspect_with_budget(
             let base = ntfs::root(&root.join(rel)).map_err(cause)?;
             let mut summary = Manifest::default();
             walk(&base.node, "", "dependency", &mut summary, &mut budget, 0)?;
-            if summary.bytes != f.bytes
-                && !scan
-                    .protections
+            // The probe sees every file, while findings exclude protected bytes.
+            // Below a directly selected dependency the paths never start "./".
+            let expected = if rel == "." {
+                f.bytes.checked_add(scan.protected_bytes)
+            } else {
+                // The scanner sorts protections by path. Avoid a full pass for
+                // every dependency, and exclude siblings like node_modules-old.
+                let start = scan.protections.partition_point(|p| p.path < *rel);
+                scan.protections[start..]
                     .iter()
-                    .any(|p| p.path == *rel || p.path.starts_with(&format!("{rel}/")))
-            {
+                    .map_while(|p| p.path.strip_prefix(rel).map(|tail| (tail, p.bytes)))
+                    .filter(|(tail, _)| tail.is_empty() || tail.starts_with('/'))
+                    .try_fold(f.bytes, |total, (_, bytes)| total.checked_add(bytes))
+            };
+            if expected != Some(summary.bytes) {
                 return Err("identity_changed");
             }
             Ok("no_conflict_observed")

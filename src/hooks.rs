@@ -1,17 +1,15 @@
 //! Host event adapters. No transcripts, prompts or shell commands are stored.
 //! Unknown fields are skipped by serde. No event can trigger quarantine.
 use crate::{
-    failure,
     ledger::{self, Outcome, Source},
     store,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    fs,
     io::{self, Read},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 use taskfoot::disk;
 use uuid::Uuid;
@@ -45,24 +43,49 @@ fn task_id(source: Source, session: &str, turn: &str) -> Uuid {
     Uuid::from_bytes(id)
 }
 
-fn start(source: Source, input: &Input, id: Uuid, owner: Uuid) -> io::Result<Value> {
+fn start(
+    source: Source,
+    input: &Input,
+    id: Uuid,
+    owner: Uuid,
+    registration: Option<Uuid>,
+    codex_turns: bool,
+) -> io::Result<Value> {
     let base = disk::directory_id(&input.cwd)?;
     if owner != id {
         let first = store::load(owner)?;
         let c = ledger::context(&first)?;
-        if c.origin != Source::Orca || c.cwd != Some(base) || c.owner != owner {
+        if c.origin != Source::Orca
+            || c.codex_turns != codex_turns
+            || c.cwd != Some(base)
+            || c.owner != owner
+            || c.registration != registration
+        {
             return Err(ledger::invalid());
         }
     }
     let h = match store::begin(id, ledger::source(source).to_owned()) {
         Ok(h) => {
-            ledger::register(&h, source, owner, &input.cwd, false)?;
+            ledger::register(
+                &h,
+                source,
+                owner,
+                &input.cwd,
+                false,
+                registration,
+                codex_turns,
+            )?;
             h
         }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             let existing = store::load(id)?;
             let ctx = ledger::context(&existing)?;
-            if ctx.origin != source || ctx.owner != owner || ctx.cwd != Some(base) {
+            if ctx.origin != source
+                || ctx.codex_turns != codex_turns
+                || ctx.owner != owner
+                || ctx.registration != registration
+                || ctx.cwd != Some(base)
+            {
                 return Err(ledger::invalid());
             }
             match ledger::get(&existing) {
@@ -90,6 +113,9 @@ fn start(source: Source, input: &Input, id: Uuid, owner: Uuid) -> io::Result<Val
         );
     }
     let mut out = json!({"run_id":id});
+    if codex_turns {
+        out["completion_trigger"] = json!("codex_hooks");
+    }
     if owner == id {
         let ctx = ledger::context(&h)?;
         let work = h.tmp.with_file_name("work");
@@ -109,20 +135,33 @@ fn finish(
     id: Uuid,
     owner: Uuid,
     outcome: Outcome,
+    registration: Option<Uuid>,
+    codex_turns: bool,
 ) -> io::Result<Value> {
     let h = store::load(id)?;
     let ctx = ledger::context(&h)?;
-    if ctx.origin != source || ctx.owner != owner {
+    if ctx.origin != source
+        || ctx.codex_turns != codex_turns
+        || ctx.owner != owner
+        || ctx.registration != registration
+        || ctx.cwd != Some(disk::directory_id(&input.cwd)?)
+    {
         return Err(ledger::invalid());
     }
     match ledger::get(&h) {
+        Ok(_) if source == Source::Orca => return Ok(json!({"run_id":id})),
         Ok(_) => return Ok(json!({})),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
     }
     let bill = ledger::account(&h, &ctx, outcome, &input.cwd, None)?;
+    let scope = if source == Source::Codex {
+        "建议目录"
+    } else {
+        "会话快照"
+    };
     let summary = format!(
-        "TaskFoot {} · 临时目录 {} · 工作目录 {} · {} · taskfoot bill {id}",
+        "TaskFoot {} · {scope} · 临时 {} · 工作 {} · {} · taskfoot bill {id}",
         ledger::outcome(bill.outcome),
         ledger::amount(bill.temp.as_ref()),
         ledger::amount(bill.work.as_ref()),
@@ -135,7 +174,119 @@ fn finish(
     })
 }
 
-fn accept(source: Source) -> io::Result<Value> {
+/// A project hook may also run inside an Orca terminal or an explicit
+/// 'taskfoot run'. An environment variable alone is not a binding. Compare
+/// all four values, both recorded directories and the workspace identity.
+/// Never resolve or read a path supplied by those environment variables.
+fn inherited(workspace: &std::path::Path) -> Option<(store::History, ledger::Context)> {
+    let id = crate::contracts::parse_id(&std::env::var_os("TASKFOOT_RUN_ID")?)?;
+    let h = store::load(id).ok()?;
+    let ctx = ledger::context(&h).ok()?;
+    let work = h.tmp.with_file_name("work");
+    if !matches!(ctx.origin, Source::Command | Source::Orca)
+        || ctx.owner != id
+        || ctx.origin == Source::Command && h.report.is_some()
+        || std::env::var_os("TEMP")? != h.tmp.as_os_str()
+        || std::env::var_os("TMP")? != h.tmp.as_os_str()
+        || std::env::var_os("TASKFOOT_WORK_DIR")? != work.as_os_str()
+        || ctx.cwd != Some(disk::directory_id(workspace).ok()?)
+        || ctx.work != disk::directory_id(&work).ok()?
+        || h.start.temp != disk::directory_id(&h.tmp).ok()?
+    {
+        return None;
+    }
+    if let Some(previous) = ctx.registration
+        && crate::connect::orca::current_registration(workspace)? != previous
+    {
+        return None;
+    }
+    Some((h, ctx))
+}
+
+/// One terminal owns one pair of directories. Only a verified prompt may
+/// claim its first snapshot. Keep hashes, never the provider's session id.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FirstTurn {
+    owner: Uuid,
+    session: Uuid,
+    turn: Uuid,
+}
+
+pub(crate) fn valid_claim(dir: &store::StateDir, owner: Uuid) -> bool {
+    dir.read_limited::<FirstTurn>("codex-first.json", 4096)
+        .is_ok_and(|v| {
+            v.owner == owner && v.turn.get_version_num() == 8 && v.session.get_version_num() == 8
+        })
+}
+
+fn paired_turn(
+    input: &Input,
+    turn: Uuid,
+    history: &store::History,
+    ctx: &ledger::Context,
+) -> io::Result<Value> {
+    const NAME: &str = "codex-first.json";
+    let owner = ctx.owner;
+    let session = task_id(Source::Codex, &input.session_id, &input.session_id);
+    let submit = input.hook_event_name == "UserPromptSubmit";
+    let dir = store::checked(&history.start)?;
+    let read = || dir.read_limited::<FirstTurn>(NAME, 4096);
+    let first = match read() {
+        Ok(first) => first,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if !submit {
+                return Ok(json!({}));
+            }
+            let value = FirstTurn {
+                owner,
+                session,
+                turn,
+            };
+            match dir.publish(NAME, &value) {
+                Ok(()) => value,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => read()?,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(e) => return Err(e),
+    };
+    if first.owner != owner || first.session != session {
+        // A different nested Codex session is not this terminal's next turn.
+        return Ok(json!({}));
+    }
+    let id = if first.turn == turn {
+        owner
+    } else {
+        task_id(Source::Orca, &owner.to_string(), &turn.to_string())
+    };
+    if submit {
+        if id != owner {
+            start(Source::Orca, input, id, owner, ctx.registration, true)?;
+        }
+        return Ok(json!({}));
+    }
+    let outcome = match input.hook_event_name.as_str() {
+        "Stop" => Outcome::Stopped,
+        "Interrupt" => Outcome::Interrupted,
+        _ => return Err(ledger::invalid()),
+    };
+    let response = finish(
+        Source::Orca,
+        input,
+        id,
+        owner,
+        outcome,
+        ctx.registration,
+        true,
+    )?;
+    Ok(match response.get("summary") {
+        Some(text) => json!({"systemMessage":text}),
+        None => json!({}),
+    })
+}
+
+fn accept(source: Source, bound: bool) -> io::Result<Value> {
     let mut bytes = Vec::new();
     io::stdin().take(MAX + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX {
@@ -150,18 +301,59 @@ fn accept(source: Source) -> io::Result<Value> {
     {
         return Err(ledger::invalid());
     }
+    // Keep an authorized root pinned until the event has been handled.
+    let workspace = if bound {
+        match crate::connect::orca::authorized(&input.cwd)? {
+            Some(project) => Some(project),
+            None => return Ok(json!({})),
+        }
+    } else {
+        None
+    };
+    let registration = workspace.as_ref().map(|(_, id)| *id);
     let id = task_id(source, &input.session_id, &input.turn_id);
+    if source == Source::Codex
+        && let Some((history, ctx)) = inherited(&input.cwd)
+        && matches!(store::registration(id),Err(e) if e.kind()==io::ErrorKind::NotFound)
+    {
+        if ctx.codex_turns {
+            return paired_turn(&input, id, &history, &ctx);
+        }
+        return Ok(json!({}));
+    }
     let owner = if source == Source::Orca {
         task_id(source, &input.session_id, &input.session_id)
     } else {
         id
     };
     match (source, input.hook_event_name.as_str()) {
-        (Source::Codex, "UserPromptSubmit") | (Source::Orca, "start") => {
-            start(source, &input, id, owner)
+        (Source::Orca, "codex_launch") if bound && id == owner => {
+            let paired = workspace
+                .as_ref()
+                .is_some_and(|(p, _)| crate::connect::codex_ready(p));
+            start(source, &input, id, owner, registration, paired)
         }
-        (Source::Codex, "Stop") => finish(source, &input, id, owner, Outcome::Stopped),
-        (Source::Codex, "Interrupt") => finish(source, &input, id, owner, Outcome::Interrupted),
+        (Source::Codex, "UserPromptSubmit") | (Source::Orca, "start") => {
+            start(source, &input, id, owner, registration, false)
+        }
+        (Source::Codex, "Stop") => finish(
+            source,
+            &input,
+            id,
+            owner,
+            Outcome::Stopped,
+            registration,
+            false,
+        ),
+        (Source::Codex, "Interrupt") => finish(
+            source,
+            &input,
+            id,
+            owner,
+            Outcome::Interrupted,
+            registration,
+            false,
+        ),
         (Source::Orca, "done") => {
             let outcome = match input.outcome.as_deref() {
                 Some("success") => Outcome::Succeeded,
@@ -169,14 +361,14 @@ fn accept(source: Source) -> io::Result<Value> {
                 Some("cancellation" | "superseded" | "interruption") => Outcome::Interrupted,
                 _ => Outcome::Stopped,
             };
-            finish(source, &input, id, owner, outcome)
+            finish(source, &input, id, owner, outcome, registration, false)
         }
         _ => Err(ledger::invalid()),
     }
 }
 
-pub fn handle(source: Source) -> i32 {
-    match accept(source) {
+pub fn handle(source: Source, bound: bool) -> i32 {
+    match accept(source, bound) {
         Ok(v) => {
             println!("{v}");
             0
@@ -193,69 +385,4 @@ pub fn handle(source: Source) -> i32 {
             }
         }
     }
-}
-
-fn write_config(cwd: &Path, config: &str) -> io::Result<()> {
-    let initial = disk::directory_id(cwd)?;
-    let dir = cwd.join(".codex");
-    if let Err(e) = fs::create_dir(&dir)
-        && e.kind() != io::ErrorKind::AlreadyExists
-    {
-        return Err(e);
-    }
-    let dir_id = disk::directory_id(&dir)?;
-    if disk::directory_id(cwd)? != initial || dir_id.volume != initial.volume {
-        return Err(ledger::invalid());
-    }
-    disk::write_new(&dir.join("hooks.json"), config.as_bytes())
-}
-
-pub fn connect(install: bool) -> i32 {
-    let Ok(exe) = std::env::current_exe() else {
-        return 2;
-    };
-    let Some(path) = exe.to_str().filter(|p| {
-        !p.contains([
-            '%', '!', '"', '\n', '\r', '$', '\x60', '^', ';', '|', '<', '>',
-        ])
-    }) else {
-        return failure(
-            false,
-            2,
-            "unsupported_path",
-            "请将程序放在不含 shell 特殊字符的固定路径。",
-        );
-    };
-    let command = if path
-        .chars()
-        .any(|c| c.is_whitespace() || "&()'".contains(c))
-    {
-        format!("\"{path}\" hook codex")
-    } else {
-        format!("{path} hook codex")
-    };
-    let mut hooks = json!({});
-    for (event, limit) in [("UserPromptSubmit", 8), ("Stop", 45), ("Interrupt", 3)] {
-        hooks[event] = json!([{"hooks":[{"type":"command","command":command,"timeout":limit}]}])
-    }
-    let config = serde_json::to_string_pretty(&json!({"hooks":hooks})).unwrap();
-    if install {
-        if std::env::current_dir()
-            .and_then(|p| write_config(&p, &config))
-            .is_err()
-        {
-            return failure(
-                false,
-                3,
-                "config_preserved",
-                "配置已存在或目录无法核验，未覆盖已有文件。运行 taskfoot connect codex 查看配置。",
-            );
-        }
-        println!(
-            "已在当前目录新建 .codex/hooks.json。在可信项目中使用 /hooks 检查并信任三项定义。"
-        );
-    } else {
-        println!("{config}")
-    }
-    0
 }

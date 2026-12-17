@@ -7,7 +7,8 @@ use std::{
         fs::{MetadataExt, OpenOptionsExt},
         io::AsRawHandle,
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
+    ptr,
 };
 use taskfoot::{contracts::*, disk};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -20,7 +21,7 @@ pub struct Start {
     pub run_id: Uuid,
     pub label: String,
     pub started_at: String,
-    home: DirectoryId,
+    pub(crate) home: DirectoryId,
     pub temp: DirectoryId,
 }
 
@@ -56,19 +57,35 @@ pub(crate) struct StateDir {
 }
 impl StateDir {
     fn open(id: Uuid, create: bool) -> io::Result<Self> {
+        Self::in_area(Some(id), create, "runs")
+    }
+    pub(crate) fn connections(create: bool) -> io::Result<Self> {
+        Self::in_area(None, create, "connections")
+    }
+    pub(crate) fn plugin(id: Uuid, create: bool) -> io::Result<Self> {
+        Self::in_area(Some(id), create, "plugins")
+    }
+    pub(crate) fn baseline(id: Uuid, create: bool) -> io::Result<Self> {
+        Self::in_area(Some(id), create, "baselines")
+    }
+    pub(crate) fn baseline_folder() -> io::Result<Self> {
+        Self::in_area(None, false, "baselines")
+    }
+    fn in_area(id: Option<Uuid>, create: bool, area: &'static str) -> io::Result<Self> {
         let mut path = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(invalid)?);
         if !path.is_absolute() {
             return Err(invalid());
         }
         disk::directory_id(&path)?;
         let mut guards = vec![];
-        for part in ["", "TaskFoot", "runs", &id.to_string()] {
+        let name = id.map(|i| i.to_string());
+        for part in ["", "TaskFoot", area].into_iter().chain(name.as_deref()) {
             if !part.is_empty() {
                 path.push(part);
                 if create
                     && let Err(e) = fs::create_dir(&path)
                     && (e.kind() != io::ErrorKind::AlreadyExists
-                        || part != "TaskFoot" && part != "runs")
+                        || part != "TaskFoot" && part != area)
                 {
                     return Err(e);
                 }
@@ -87,6 +104,16 @@ impl StateDir {
         })
     }
     pub(crate) fn read<T: DeserializeOwned>(&self, name: &str) -> io::Result<T> {
+        self.read_limited(name, 128 * 1024 * 1024)
+    }
+    pub(crate) fn read_limited<T: DeserializeOwned>(
+        &self,
+        name: &str,
+        limit: usize,
+    ) -> io::Result<T> {
+        serde_json::from_slice(&self.read_bytes(name, limit)?).map_err(|_| invalid())
+    }
+    pub(crate) fn read_bytes(&self, name: &str, limit: usize) -> io::Result<Vec<u8>> {
         let f = OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ)
@@ -101,41 +128,93 @@ impl StateDir {
             return Err(invalid());
         }
         let mut data = Vec::new();
-        f.take(128 * 1024 * 1024 + 1).read_to_end(&mut data)?;
-        if data.len() > 128 * 1024 * 1024 {
+        f.take(limit as u64 + 1).read_to_end(&mut data)?;
+        if data.len() > limit {
             return Err(invalid());
         }
-        serde_json::from_slice(&data).map_err(|_| invalid())
+        Ok(data)
     }
     pub(crate) fn publish(&self, name: &str, data: &impl Serialize) -> io::Result<()> {
+        self.publish_bytes(name, &serde_json::to_vec(data)?, false)
+    }
+    pub(crate) fn publish_bytes(&self, name: &str, data: &[u8], replace: bool) -> io::Result<()> {
+        if !disk::valid_location(name)
+            || (replace
+                && (self.path.file_name().is_none_or(|n| n != "connections")
+                    || !name.starts_with("orca-")
+                    || !name.ends_with(".json")))
+        {
+            return Err(invalid());
+        }
         let staging = self.path.join(format!("{}.part", Uuid::new_v4()));
-        let mut f = OpenOptions::new()
+        let mut file = OpenOptions::new()
             .create_new(true)
             .write(true)
+            .access_mode(FILE_GENERIC_WRITE | DELETE)
             .share_mode(0)
-            .open(&staging)?;
-        f.write_all(&serde_json::to_vec(data)?)?;
-        f.sync_all()?;
-        drop(f);
-        // This pinned, validated drive path is the only input. Rust File
-        // accepts long paths automatically, but MoveFileExW needs a verbatim
-        // prefix even when only the random staging name exceeds MAX_PATH.
-        let full = std::path::absolute(&self.path)?;
-        let wide = |p: &Path| {
-            r"\\?\"
-                .encode_utf16()
-                .chain(p.as_os_str().encode_wide())
-                .chain([0])
-                .collect::<Vec<_>>()
-        };
-        let from = wide(&full.join(staging.file_name().ok_or_else(invalid)?));
-        let to = wide(&full.join(name));
-        // SAFETY: both strings are NUL terminated. Same directory, never overwrite.
-        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
-            return Err(io::Error::last_os_error());
+            .open(staging)?;
+        let result = file
+            .write_all(data)
+            .and_then(|()| file.sync_all())
+            .and_then(|()| publish_staged(&file, &self.path.join(name), replace));
+        if result.is_err() {
+            // Best effort, preserving the publication error. This handle still
+            // refers to our create_new file, never the destination or a peer's part.
+            let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+            // SAFETY: file is open with DELETE access, with a live, fixed-size input.
+            unsafe {
+                SetFileInformationByHandle(
+                    file.as_raw_handle(),
+                    FileDispositionInfo,
+                    ptr::from_ref(&disposition).cast(),
+                    size_of::<FILE_DISPOSITION_INFO>() as u32,
+                );
+            }
         }
-        Ok(())
+        result
     }
+}
+
+// Rename the still-exclusive staging handle, without a close/reopen window.
+// Only mutable Orca registrations opt into replacement. Reports never do.
+fn publish_staged(file: &File, target: &Path, replace: bool) -> io::Result<()> {
+    let full = std::path::absolute(target)?;
+    let Some(Component::Prefix(prefix)) = full.components().next() else {
+        return Err(invalid());
+    };
+    let mut wide: Vec<u16> = match prefix.kind() {
+        Prefix::Disk(_) => r"\\?\".encode_utf16().collect(),
+        Prefix::VerbatimDisk(_) => Vec::new(),
+        _ => return Err(invalid()),
+    };
+    wide.extend(full.as_os_str().encode_wide());
+    if wide.len() >= 32760 {
+        return Err(invalid());
+    }
+    let length = size_of::<FILE_RENAME_INFO>() + wide.len() * 2;
+    let mut buffer = vec![0u64; length.div_ceil(8)];
+    let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: the zeroed, aligned buffer holds the structure and the entire
+    // UTF-16 tail. RootDirectory is null. Both ends are in the pinned directory.
+    let ok = unsafe {
+        (*info).Anonymous.ReplaceIfExists = replace;
+        (*info).FileNameLength = (wide.len() * 2) as u32;
+        ptr::copy_nonoverlapping(
+            wide.as_ptr(),
+            ptr::addr_of_mut!((*info).FileName).cast::<u16>(),
+            wide.len(),
+        );
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileRenameInfo,
+            info.cast(),
+            length as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 pub fn begin(run_id: Uuid, label: String) -> io::Result<History> {
@@ -176,8 +255,8 @@ pub(crate) fn checked(start: &Start) -> io::Result<StateDir> {
 pub(crate) fn valid_path(path: &str) -> bool {
     !path.is_empty()
         && !path.contains(['\\', ':'])
-        && !path.chars().any(char::is_control)
-        && path.split('/').all(|s| !s.is_empty() && s != "..")
+        && safe_display(path)
+        && (path == "." || path.split('/').all(disk::valid_location))
 }
 
 pub(crate) fn code(s: &str) -> bool {
@@ -235,13 +314,13 @@ fn valid_report(r: &ReportV1) -> bool {
 
 pub(crate) fn registration(id: Uuid) -> io::Result<(StateDir, Start)> {
     let dir = StateDir::open(id, false)?;
-    let start: Start = dir.read("started.json")?;
+    let start: Start = dir.read_limited("started.json", 32 * 1024)?;
     if start.schema_version != 1
         || start.run_id != id
         || start.label.is_empty()
         || start.label.len() > 256
         || start.label.contains(['\\', '/', ':'])
-        || start.label.chars().any(char::is_control)
+        || !safe_display(&start.label)
         || start.home != disk::directory_id(&dir.path)?
         || OffsetDateTime::parse(&start.started_at, &Rfc3339).is_err()
     {
@@ -275,7 +354,7 @@ pub fn load(id: Uuid) -> io::Result<History> {
     })
 }
 
-pub(crate) fn list_ids() -> io::Result<Vec<Uuid>> {
+pub(crate) fn runs_root() -> io::Result<Option<PathBuf>> {
     let mut path = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(invalid)?);
     if !path.is_absolute() {
         return Err(invalid());
@@ -284,12 +363,19 @@ pub(crate) fn list_ids() -> io::Result<Vec<Uuid>> {
     path.push("TaskFoot");
     path.push("runs");
     match disk::directory_id(&path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(e) => return Err(e),
-        _ => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+        Ok(_) => Ok(Some(path)),
     }
+}
+pub(crate) fn list_ids() -> io::Result<Vec<Uuid>> {
+    let parent = match StateDir::in_area(None, false, "runs") {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
     let mut ids = Vec::new();
-    for entry in fs::read_dir(&path)? {
+    for entry in fs::read_dir(&parent.path)? {
         let entry = entry?;
         let raw = entry.file_name();
         let Some(name) = raw.to_str() else { continue };
@@ -318,6 +404,93 @@ pub fn measure(h: &History) -> Result<ScanResult, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Scratch(PathBuf, DirectoryId);
+    impl Scratch {
+        fn new() -> Self {
+            let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+            disk::directory_id(&target).unwrap();
+            let dir = target.join(Uuid::new_v4().to_string());
+            fs::create_dir(&dir).unwrap();
+            let id = disk::directory_id(&dir).unwrap();
+            Self(dir, id)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            if disk::directory_id(&self.0).ok() == Some(self.1) {
+                fs::remove_dir_all(&self.0).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn publishing_to_a_verbatim_directory_does_not_duplicate_the_prefix() {
+        let scratch = Scratch::new();
+        let path = fs::canonicalize(&scratch.0).unwrap();
+        assert!(path.as_os_str().to_string_lossy().starts_with(r"\\?\"));
+        let dir = StateDir {
+            path,
+            _guards: vec![],
+        };
+        dir.publish_bytes("report.json", b"first", false).unwrap();
+        assert_eq!(dir.read_bytes("report.json", 10).unwrap(), b"first");
+    }
+
+    #[test]
+    fn racing_publishers_leave_one_intact_report_and_no_staging_files() {
+        let scratch = Scratch::new();
+        let dir = StateDir {
+            path: scratch.0.clone(),
+            _guards: vec![],
+        };
+        let ready = std::sync::Barrier::new(2);
+        let write = |payload: &[u8]| {
+            ready.wait();
+            dir.publish_bytes("report.json", payload, false).is_ok()
+        };
+        let (first, second) = std::thread::scope(|scope| {
+            let one = scope.spawn(|| write(b"one"));
+            let two = write(b"two");
+            (one.join().unwrap(), two)
+        });
+        assert_ne!(first, second);
+        assert_eq!(
+            dir.read_bytes("report.json", 3).unwrap(),
+            if first { b"one" } else { b"two" }
+        );
+        assert_eq!(fs::read_dir(&dir.path).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn failed_publication_preserves_target_and_unrelated_part_files() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("connections");
+        fs::create_dir(&path).unwrap();
+        let dir = StateDir {
+            path,
+            _guards: vec![],
+        };
+        let name = "orca-synthetic.json";
+        let unrelated = dir.path.join(format!("{}.part", Uuid::new_v4()));
+        fs::write(&unrelated, b"other").unwrap();
+        dir.publish_bytes(name, b"original", false).unwrap();
+        assert!(dir.publish_bytes(name, b"conflict", false).is_err());
+        let busy = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(dir.path.join(name))
+            .unwrap();
+        assert!(dir.publish_bytes(name, b"conflict", true).is_err());
+        drop(busy);
+        assert_eq!(dir.read_bytes(name, 32).unwrap(), b"original");
+        assert_eq!(fs::read(&unrelated).unwrap(), b"other");
+        assert_eq!(fs::read_dir(&dir.path).unwrap().count(), 2);
+        dir.publish_bytes(name, b"updated", true).unwrap();
+        assert_eq!(dir.read_bytes(name, 32).unwrap(), b"updated");
+        assert_eq!(fs::read_dir(&dir.path).unwrap().count(), 2);
+    }
+
     #[test]
     fn reject_impossible_totals_and_external_paths() {
         let mut report: ReportV1 =

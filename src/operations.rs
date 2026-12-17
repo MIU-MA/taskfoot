@@ -45,11 +45,7 @@ pub fn review(root: &Path, top: usize, json: bool) -> i32 {
         reasons.push("incomplete_review");
     }
     if git.holds() {
-        reasons.push(if git.state == git_check::State::Dirty {
-            "git_dirty"
-        } else {
-            "git_unknown"
-        });
+        reasons.push(git.hold_code());
     }
     if !data.scan.protections.is_empty() {
         reasons.push("protected_present");
@@ -170,12 +166,12 @@ pub fn bill(id: Uuid, json: bool) -> i32 {
 }
 
 #[derive(Serialize)]
-struct Decision<'a> {
-    path: &'a str,
-    bytes: u64,
-    kind: &'a str,
-    state: &'static str,
-    confirmation: Option<String>,
+pub struct Decision {
+    pub path: String,
+    pub bytes: u64,
+    pub kind: String,
+    pub state: &'static str,
+    pub confirmation: Option<String>,
 }
 
 fn rejected(json: bool, code: &'static str) -> i32 {
@@ -190,10 +186,12 @@ fn rejected(json: bool, code: &'static str) -> i32 {
 /// Discover isolated items even after closing the terminal. Read only the
 /// controlled run directories, with no walk of cache contents or workspaces.
 /// Counts and sizes are explicitly historical until plan rechecks the seal.
-pub fn vault(json: bool) -> i32 {
-    let Ok(ids) = store::list_ids() else {
-        return failure(json, 3, "invalid_history", "无法安全读取任务历史");
-    };
+pub struct Vault {
+    pub entries: Vec<(Uuid, Option<Seal>)>,
+    pub uncertain: usize,
+}
+pub fn vault_records() -> std::io::Result<Vault> {
+    let ids = store::list_ids()?;
     let mut entries = vec![];
     let mut uncertain = 0usize;
     for id in ids {
@@ -240,6 +238,12 @@ pub fn vault(json: bool) -> i32 {
     entries.sort_by(|(a, p), (b, q)| {
         (a, p.as_ref().map(|s| &s.path)).cmp(&(b, q.as_ref().map(|s| &s.path)))
     });
+    Ok(Vault { entries, uncertain })
+}
+pub fn vault(json: bool) -> i32 {
+    let Ok(Vault { entries, uncertain }) = vault_records() else {
+        return failure(json, 3, "invalid_history", "无法安全读取任务历史");
+    };
     if json {
         let items: Vec<_> = entries.iter().map(|(id, p)| match p {
             Some(s) => json!({"run_id":id,"state":"directory_matched","path":s.path,"kind":s.kind,"recorded_bytes":s.bytes}),
@@ -274,30 +278,23 @@ pub fn vault(json: bool) -> i32 {
 
 // Checked again on every invocation, including a direct --confirm command.
 // A receipt applies only to a single, known cache under this exact run's tmp.
-pub fn manage(id: Uuid, request: Manage, json: bool) -> i32 {
-    let Ok(h) = store::load(id) else {
-        return failure(json, 3, "invalid_history", "记录缺失或无法核验");
-    };
+pub enum Denied {
+    History,
+    Holds(Vec<String>),
+    Check(&'static str),
+}
+
+pub fn decide(
+    id: Uuid,
+    request: &Manage,
+    workspace: Option<&Path>,
+) -> Result<Vec<Decision>, Denied> {
+    let h = store::load(id).map_err(|_| Denied::History)?;
     let bill = ledger::get(&h);
     if let Ok(b) = &bill
         && !b.holds.is_empty()
     {
-        if json {
-            println!(
-                "{}",
-                json!({"schema_version":1,"error":"not_managed","run_id":id,
-                "holds":b.holds,"items":[],"released_bytes":0})
-            );
-        } else {
-            let why = b
-                .holds
-                .iter()
-                .map(|s| ledger::explain(s))
-                .collect::<Vec<_>>()
-                .join(" · ");
-            println!("暂缓隔离    {why}\n核对依据    taskfoot bill {id}");
-        }
-        return 4;
+        return Err(Denied::Holds(b.holds.clone()));
     }
     let (Ok(ctx), Ok(dir), Ok(b), Some(report)) = (
         ledger::context(&h),
@@ -305,7 +302,7 @@ pub fn manage(id: Uuid, request: Manage, json: bool) -> i32 {
         bill,
         h.report.as_ref(),
     ) else {
-        return rejected(json, "not_managed");
+        return Err(Denied::Check("not_managed"));
     };
     if ctx.origin != Source::Command
         || ctx.owner != id
@@ -327,13 +324,13 @@ pub fn manage(id: Uuid, request: Manage, json: bool) -> i32 {
             .as_ref()
             .is_none_or(|t| !t.complete || t.logical_bytes != report.scan.logical_bytes)
     {
-        return rejected(json, "not_managed");
+        return Err(Denied::Check("not_managed"));
     }
     let proofs: Vec<Seal> = if b.recoverable_count == 0 {
         vec![]
     } else {
         let Ok(items) = dir.read::<Vec<Seal>>("receipts.json") else {
-            return rejected(json, "invalid_evidence");
+            return Err(Denied::Check("invalid_evidence"));
         };
         if items.len() != b.recoverable_count
             || items.len() > 128
@@ -352,11 +349,11 @@ pub fn manage(id: Uuid, request: Manage, json: bool) -> i32 {
                     })
             })
         {
-            return rejected(json, "invalid_evidence");
+            return Err(Denied::Check("invalid_evidence"));
         }
         items
     };
-    let (intent, token) = match &request {
+    let (intent, token) = match request {
         Manage::Plan => (Intent::Preview, None),
         Manage::Hold(t) => (Intent::Hold, Some(t)),
         Manage::Restore(t) => (Intent::Restore, Some(t)),
@@ -364,7 +361,7 @@ pub fn manage(id: Uuid, request: Manage, json: bool) -> i32 {
     if let Some(t) = token
         && proofs.iter().filter(|s| s.token(id) == *t).count() != 1
     {
-        return rejected(json, "invalid_confirmation");
+        return Err(Denied::Check("invalid_confirmation"));
     }
 
     // A change to the user's repository prevents isolation, but not a return
@@ -373,22 +370,21 @@ pub fn manage(id: Uuid, request: Manage, json: bool) -> i32 {
         if intent == Intent::Restore || proofs.is_empty() {
             return Ok(());
         }
-        let cwd = std::env::current_dir().map_err(|_| "workspace_changed")?;
-        if ctx.cwd.is_none() || disk::directory_id(&cwd).ok() != ctx.cwd {
+        let cwd = workspace.ok_or("workspace_changed")?;
+        if ctx.cwd.is_none() || disk::directory_id(cwd).ok() != ctx.cwd {
             return Err("workspace_changed");
         }
-        let now = git_check::inspect(&cwd);
+        let now = git_check::inspect(cwd);
         if now.holds() || now.state != b.git_after.state {
-            return Err(if now.state == git_check::State::Dirty {
-                "git_dirty"
-            } else {
-                "git_unknown"
-            });
+            return Err(now.hold_code());
         }
         if disk::directory_id(&h.tmp.with_file_name("work")).ok() != Some(ctx.work) {
             return Err("identity_changed");
         }
         let fresh = store::measure(&h)?;
+        if ledger::contains_sensitive(&fresh) {
+            return Err("sensitive_present");
+        }
         if !fresh.complete
             || fresh
                 .protections
@@ -427,7 +423,6 @@ pub fn manage(id: Uuid, request: Manage, json: bool) -> i32 {
         Ok(())
     })();
     let mut decisions = Vec::new();
-    let mut ok = true;
     for proof in &proofs {
         let confirmation = proof.token(id);
         if token.is_some_and(|t| t != &confirmation) {
@@ -445,15 +440,42 @@ pub fn manage(id: Uuid, request: Manage, json: bool) -> i32 {
             Intent::Hold => gate.and_then(|_| apply(intent)),
             Intent::Restore => apply(intent),
         };
-        ok &= result.is_ok();
         decisions.push(Decision {
-            path: &proof.path,
+            path: proof.path.clone(),
             bytes: proof.bytes,
-            kind: &proof.kind,
+            kind: proof.kind.clone(),
             state: result.unwrap_or_else(|why| why),
             confirmation: result.ok().map(|_| confirmation),
         });
     }
+    Ok(decisions)
+}
+
+pub fn manage(id: Uuid, request: Manage, json: bool) -> i32 {
+    let cwd = std::env::current_dir().ok();
+    let decisions = match decide(id, &request, cwd.as_deref()) {
+        Ok(items) => items,
+        Err(Denied::History) => return failure(json, 3, "invalid_history", "记录缺失或无法核验"),
+        Err(Denied::Check(code)) => return rejected(json, code),
+        Err(Denied::Holds(holds)) => {
+            if json {
+                println!(
+                    "{}",
+                    json!({"schema_version":1,"error":"not_managed","run_id":id,
+                "holds":holds,"items":[],"released_bytes":0})
+                );
+            } else {
+                let why = holds
+                    .iter()
+                    .map(|s| ledger::explain(s))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                println!("暂缓隔离    {why}\n核对依据    taskfoot bill {id}");
+            }
+            return 4;
+        }
+    };
+    let ok = decisions.iter().all(|d| d.confirmation.is_some());
     if json {
         println!(
             "{}",

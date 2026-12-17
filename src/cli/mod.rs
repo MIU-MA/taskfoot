@@ -4,17 +4,30 @@ use uuid::Uuid;
 
 pub enum Action {
     Help,
-    Hook(crate::ledger::Source),
-    Connect(bool),
+    Hook(crate::ledger::Source, bool),
+    Connect(crate::connect::Mode),
     Version,
     Scan(ScanOptions),
     Review(PathBuf, usize),
+    Locations(LocationOptions),
+    Baseline(PathBuf, usize, bool),
+    Baselines(PathBuf, usize),
+    Changes(PathBuf, Reference),
     Bill(Uuid),
+    Trace(Uuid, bool),
+    Audit(Option<Uuid>, usize),
     Vault,
     Timeline(usize, Option<PathBuf>),
     Manage(Uuid, Manage),
-    Run(String, RunSpec, bool),
+    Run(String, RunSpec, RunOptions),
     History(Uuid, bool),
+}
+
+#[derive(Default)]
+pub struct RunOptions {
+    pub cargo_target: bool,
+    pub brief: bool,
+    pub watch: Option<u64>,
 }
 
 #[derive(PartialEq)]
@@ -24,30 +37,56 @@ pub enum Manage {
     Restore(String),
 }
 
-fn parse_id(s: &std::ffi::OsStr) -> Option<Uuid> {
-    let s = s.to_str()?;
-    let id = Uuid::parse_str(s).ok()?;
-    id.to_string().eq_ignore_ascii_case(s).then_some(id)
+use taskfoot::contracts::parse_id;
+
+#[derive(Clone, Copy)]
+pub enum Reference {
+    Latest,
+    Id(Uuid),
+}
+
+pub struct LocationOptions {
+    pub root: PathBuf,
+    pub top: usize,
+    pub seconds: u64,
+    pub out: Option<PathBuf>,
+    pub by_allocated: bool,
+    pub since: Option<Reference>,
 }
 
 pub struct ScanOptions {
     pub root: PathBuf,
+    pub out: Option<PathBuf>,
     pub top: usize,
     pub budget: Budget,
     pub details: bool,
+    pub brief: bool,
     pub space: bool,
+    pub by_allocated: bool,
 }
 
 fn scan(args: Vec<OsString>) -> Option<(Action, bool)> {
     let mut iter = args.into_iter();
     let (mut root, mut top, mut entries, mut seconds) = (None, None, None, None);
     let (mut deep, mut details, mut space, mut json) = (false, false, false, false);
+    let mut by_allocated = false;
+    let mut brief = false;
+    let mut out = None;
     while let Some(flag) = iter.next() {
         match flag.to_str()? {
             "--deep" if !deep => deep = true,
+            "--brief" if !brief => brief = true,
             "--details" if !details => details = true,
             "--space" if !space => space = true,
+            "--by-allocated" if !by_allocated => by_allocated = true,
             "--json" if !json => json = true,
+            "--out" if out.is_none() => {
+                let path = iter.next()?;
+                if path.is_empty() || path.to_string_lossy().starts_with("--") {
+                    return None;
+                }
+                out = Some(PathBuf::from(path));
+            }
             "--root" if root.is_none() => {
                 let path = iter.next()?;
                 if path.is_empty() || path.to_string_lossy().starts_with("--") {
@@ -72,7 +111,11 @@ fn scan(args: Vec<OsString>) -> Option<(Action, bool)> {
     };
     let max_entries = entries.unwrap_or(preset.max_entries);
     let seconds = seconds.unwrap_or(preset.max_duration.as_secs());
-    if !(1..=Budget::DEEP.max_entries).contains(&max_entries)
+    let space = space || brief;
+    if brief && (json || details || out.is_some() || top.is_some_and(|n| n > 128))
+        || by_allocated && !space
+        || out.is_some() && (!space || !(1..=128).contains(&top.unwrap_or(10)))
+        || !(1..=Budget::DEEP.max_entries).contains(&max_entries)
         || !(1..=Budget::MAX_SECONDS).contains(&seconds)
     {
         return None;
@@ -84,10 +127,13 @@ fn scan(args: Vec<OsString>) -> Option<(Action, bool)> {
     Some((
         Action::Scan(ScanOptions {
             root: root?,
-            top: top.unwrap_or(10),
+            out,
+            top: top.unwrap_or(if brief { 5 } else { 10 }),
             budget,
             details,
+            brief,
             space,
+            by_allocated,
         }),
         json,
     ))
@@ -107,37 +153,50 @@ pub fn parse(mut args: Vec<OsString>) -> Option<(Action, bool)> {
     if command == "scan" {
         return scan(args);
     }
+    if command == "hook" && args.len() == 2 && args[0] == "orca" && args[1] == "--bound" {
+        return Some((Action::Hook(crate::ledger::Source::Orca, true), false));
+    }
     if command == "hook" && args.len() == 1 {
         return Some((
-            Action::Hook(match args[0].to_str()? {
-                "codex" => crate::ledger::Source::Codex,
-                "orca" => crate::ledger::Source::Orca,
-                _ => return None,
-            }),
+            Action::Hook(
+                match args[0].to_str()? {
+                    "codex" => crate::ledger::Source::Codex,
+                    "orca" => crate::ledger::Source::Orca,
+                    _ => return None,
+                },
+                false,
+            ),
             false,
         ));
     }
-    if command == "connect"
-        && args.first().is_some_and(|v| v == "codex")
-        && (args.len() == 1 || args.len() == 2 && args[1] == "--install")
-    {
-        return Some((Action::Connect(args.len() == 2), false));
+    if command == "connect" {
+        return crate::connect::parse(&args).map(|(mode, json)| (Action::Connect(mode), json));
     }
     if command == "run" {
         let mut iter = args.into_iter();
         let mut label = None;
-        let mut cargo_target = false;
+        let mut options = RunOptions::default();
         loop {
             match iter.next()?.to_str()? {
                 "--" => break,
-                "--cargo-target" if !cargo_target => cargo_target = true,
+                "--cargo-target" if !options.cargo_target => options.cargo_target = true,
+                "--brief" if !options.brief => options.brief = true,
+                "--watch" if options.watch.is_none() => {
+                    let value = iter.next()?.into_string().ok()?;
+                    let seconds = value.parse::<u64>().ok()?;
+                    if !value.bytes().all(|c| c.is_ascii_digit()) || !(2..=3600).contains(&seconds)
+                    {
+                        return None;
+                    }
+                    options.watch = Some(seconds);
+                }
                 "--label" if label.is_none() => {
                     let text = iter.next()?.into_string().ok()?;
                     if text.trim().is_empty()
                         || text.starts_with("--")
                         || text.len() > 256
                         || text.contains(['\\', '/', ':'])
-                        || text.chars().any(char::is_control)
+                        || !taskfoot::contracts::safe_display(&text)
                     {
                         return None;
                     }
@@ -158,7 +217,7 @@ pub fn parse(mut args: Vec<OsString>) -> Option<(Action, bool)> {
                     exe,
                     args: iter.collect(),
                 },
-                cargo_target,
+                options,
             ),
             false,
         ));
@@ -192,16 +251,47 @@ pub fn parse(mut args: Vec<OsString>) -> Option<(Action, bool)> {
             }
             Action::Timeline(count, out)
         }
-        "review" if args.len() == 2 || args.len() == 4 => {
+        "review" | "baseline" | "baselines" | "changes" => {
             let mut it = args.into_iter();
             let (mut root, mut top) = (None, None);
+            let mut since = None;
+            let mut out = None;
+            let mut space = false;
+            let mut by_allocated = false;
+            let mut seconds = None;
             while let Some(k) = it.next() {
+                if k == "--space" && !space && command == "review" {
+                    space = true;
+                    continue;
+                }
+                if k == "--by-allocated"
+                    && !by_allocated
+                    && matches!(command.as_str(), "review" | "baseline")
+                {
+                    by_allocated = true;
+                    continue;
+                }
                 let value = it.next()?;
                 if value.is_empty() || value.to_string_lossy().starts_with("--") {
                     return None;
                 }
                 match k.to_str()? {
                     "--root" if root.is_none() => root = Some(PathBuf::from(value)),
+                    "--since"
+                        if since.is_none() && matches!(command.as_str(), "changes" | "review") =>
+                    {
+                        since = Some(if value == "latest" {
+                            Reference::Latest
+                        } else {
+                            Reference::Id(parse_id(&value)?)
+                        })
+                    }
+                    "--out" if out.is_none() && command == "review" => {
+                        out = Some(PathBuf::from(value))
+                    }
+                    "--probe-seconds" if seconds.is_none() => {
+                        seconds = Some(value.to_str()?.parse::<u64>().ok()?)
+                    }
                     "--top" if top.is_none() => top = Some(value.to_str()?.parse::<usize>().ok()?),
                     _ => return None,
                 }
@@ -210,10 +300,41 @@ pub fn parse(mut args: Vec<OsString>) -> Option<(Action, bool)> {
             if !(1..=128).contains(&n) {
                 return None;
             }
-            Action::Review(root?, n)
+            if (command == "review" && !space && (out.is_some() || by_allocated || since.is_some()))
+                || seconds.is_some_and(|s| !space || !(1..=30).contains(&s))
+            {
+                return None;
+            }
+            match command.as_str() {
+                "baseline" => Action::Baseline(root?, n, by_allocated),
+                "baselines" => Action::Baselines(root?, n),
+                "changes" if top.is_none() => Action::Changes(root?, since?),
+                "changes" => return None,
+                _ if space => Action::Locations(LocationOptions {
+                    root: root?,
+                    top: n,
+                    seconds: seconds.unwrap_or(5),
+                    out,
+                    by_allocated,
+                    since,
+                }),
+                _ => Action::Review(root?, n),
+            }
         }
         "vault" if args.is_empty() => Action::Vault,
         "bill" if args.len() == 1 => Action::Bill(parse_id(&args[0])?),
+        "trace" if args.len() == 1 || args.len() == 2 && args[1] == "--now" => {
+            Action::Trace(parse_id(&args[0])?, args.len() == 2)
+        }
+        "audit" if args.is_empty() => Action::Audit(None, 10),
+        "audit" if args.len() == 1 => Action::Audit(Some(parse_id(&args[0])?), 0),
+        "audit" if args.len() == 2 && args[0] == "--top" => {
+            let top = args[1].to_str()?.parse::<usize>().ok()?;
+            if !(1..=128).contains(&top) {
+                return None;
+            }
+            Action::Audit(None, top)
+        }
         "plan" if args.len() == 1 => Action::Manage(parse_id(&args[0])?, Manage::Plan),
         "quarantine" | "restore" if args.len() == 3 && args[1] == "--confirm" => {
             let id = parse_id(&args[0])?;
