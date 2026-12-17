@@ -303,6 +303,88 @@ fn running_samples_and_private_arguments_never_leak_into_a_trace() {
 }
 
 #[test]
+fn a_flat_total_can_hide_opposite_directory_changes_and_reclassification() {
+    let lab = Lab::new();
+    let label = format!("node_modules/{PRIVATE}");
+    let id = lab.wrap(
+        &[],
+        &[
+            "--file",
+            &label,
+            "8388608",
+            "--file",
+            "pack.tar.gz",
+            "67108864",
+            "--file",
+            "data.sqlite",
+            "4096",
+            "--work-file",
+            "small.txt",
+            "17",
+        ],
+        0,
+    );
+    let root = lab.home(&id);
+    let stored = root.join("trace.json");
+    let original = fs::read(&stored).unwrap();
+    assert!(!String::from_utf8_lossy(&original).contains(PRIVATE));
+    let first = lab.resource(&id, true, 0);
+    assert_eq!(first["trace"]["schema_version"], 2);
+    let breakdown = &first["current"]["breakdown"];
+    assert_eq!(breakdown["temp"]["file_count"], 3);
+    assert_eq!(breakdown["temp"]["dependency_bytes"], 8 * M);
+    assert_eq!(breakdown["temp"]["archive_bytes"], 64 * M);
+    assert_eq!(breakdown["temp"]["protected_bytes"], 4096);
+    assert_eq!(breakdown["work"]["other_bytes"], 17);
+    assert_eq!(
+        breakdown["temp"]["allocated_bytes"].as_u64().unwrap()
+            + breakdown["work"]["allocated_bytes"].as_u64().unwrap(),
+        first["current"]["allocated_bytes"].as_u64().unwrap()
+    );
+    let dest = root.join("work").join(PRIVATE);
+    fs::rename(root.join("tmp").join(&label), &dest).unwrap();
+    let moved = lab.resource(&id, true, 0);
+    assert_eq!(moved["logical_delta_bytes"], 0);
+    let delta = &moved["directory_delta"];
+    assert_eq!(delta["temp"]["file_count"], -1);
+    assert_eq!(delta["work"]["file_count"], 1);
+    assert_eq!(delta["temp"]["dependency_bytes"], -8_388_608);
+    assert_eq!(delta["work"]["other_bytes"], 8 * M);
+    assert_eq!(delta["work"]["logical_bytes"], 8 * M);
+    assert_eq!(delta["temp"]["archive_bytes"], 0);
+    let text = String::from_utf8(lab.call(&["trace", &id, "--now"], 0).stdout).unwrap();
+    assert!(
+        text.contains("依赖减少 8 MiB") && text.contains("其他增加 8 MiB"),
+        "{text}"
+    );
+    fs::rename(&dest, root.join("work/result.db")).unwrap();
+    let changed = lab.resource(&id, true, 0);
+    assert_eq!(changed["directory_delta"]["work"]["protected_bytes"], 8 * M);
+    assert_eq!(changed["directory_delta"]["work"]["other_bytes"], 0);
+    assert_eq!(original, fs::read(&stored).unwrap());
+
+    // Simulate a v1 history with the same measurements. Neither the new
+    // comparison nor the new charts may fill its gaps using present-day data.
+    let mut t = first["trace"].clone();
+    t["points"][0]["disk"]["breakdown"]["temp"]["file_count"] = json!(0);
+    fs::write(&stored, serde_json::to_vec(&t).unwrap()).unwrap();
+    assert_eq!(lab.resource(&id, false, 3)["error"], "invalid_history");
+    t["schema_version"] = json!(1);
+    for p in t["points"].as_array_mut().unwrap() {
+        p["disk"].as_object_mut().unwrap().remove("breakdown");
+    }
+    fs::write(&stored, serde_json::to_vec(&t).unwrap()).unwrap();
+    let old = lab.resource(&id, true, 0);
+    assert!(old["directory_delta"].is_null() && old["summary"]["directory_trends"].is_null());
+    assert_eq!(old["logical_delta_bytes"], 0);
+    assert_eq!(old["work_delta_bytes"], 8 * M);
+    assert_eq!(
+        old["current"]["breakdown"]["work"]["protected_bytes"],
+        8 * M
+    );
+}
+
+#[test]
 fn recheck_changes_and_shared_storage_are_identity_bound() {
     let lab = Lab::new();
     let id = lab.wrap(
@@ -346,6 +428,7 @@ fn recheck_changes_and_shared_storage_are_identity_bound() {
     assert_eq!(linked["current"]["shared"], true);
     assert_eq!(linked["current"]["logical_bytes"], 262144 + 17);
     assert_eq!(linked["logical_delta_bytes"], 0);
+    assert!(linked["current"]["breakdown"].is_null() && linked["directory_delta"].is_null());
     assert!(linked["current"]["temp_bytes"].is_null() && linked["current"]["work_bytes"].is_null());
     fs::write(work.join("increase"), [1; 456]).unwrap();
     assert_eq!(lab.resource(&id, true, 0)["logical_delta_bytes"], 456);
@@ -363,6 +446,7 @@ fn recheck_changes_and_shared_storage_are_identity_bound() {
         let x = lab.resource(&id, true, 4);
         assert!(x["logical_delta_bytes"].is_null() && x["allocated_delta_bytes"].is_null());
         assert!(x["current"]["logical_bytes"].is_null());
+        assert!(x["current"]["breakdown"].is_null() && x["directory_delta"].is_null());
         assert!(
             x["warnings"]
                 .as_array()
@@ -430,6 +514,21 @@ fn real_jobs_distinguish_exit_release_stable_and_growth() {
                 end as i64 - (8 * M) as i64
             );
             assert_eq!(summary["max_sampled_logical_bytes"], high);
+            assert_eq!(
+                summary["directory_trends"]["temp"]["max_sampled_logical_bytes"],
+                high
+            );
+            if case == "scratch" {
+                let trend = &summary["directory_trends"]["temp"];
+                assert_eq!(
+                    trend["largest_file_growth"]["change"]["dependency_bytes"],
+                    4 * M
+                );
+                assert_eq!(
+                    summary["post_directory_delta"]["temp"]["dependency_bytes"],
+                    -7_340_032
+                );
+            }
             assert_eq!(x["current"]["logical_bytes"], end);
             assert_eq!(x["logical_delta_bytes"], 0);
             assert_eq!(x["trace"]["points"][0]["disk"]["logical_bytes"], 8 * M);

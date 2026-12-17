@@ -5,6 +5,7 @@ mod analysis;
 mod capture;
 mod live;
 mod output;
+mod storage;
 #[cfg(test)]
 mod tests;
 
@@ -13,6 +14,7 @@ pub(crate) use capture::Recorder;
 pub(crate) use output::for_history;
 pub(crate) use output::run;
 pub use output::{Resources, inspect, render, warning};
+pub use storage::{Directories, DirectoryTrend, Usage};
 
 use crate::{
     contracts::{Budget, DirectoryId},
@@ -27,6 +29,8 @@ use std::{
 use uuid::Uuid;
 
 const FILE: &str = "trace.json";
+// Version 2 keeps numeric directory composition, never relative file names.
+const TRACE_VERSION: u32 = 2;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_MEMBERS: usize = 64;
 const MAX_IDENTITIES: usize = 1024;
@@ -80,6 +84,8 @@ pub struct Disk {
     pub allocated_bytes: Option<u64>,
     pub temp_bytes: Option<u64>,
     pub work_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakdown: Option<Directories<Usage<u64>>>,
     pub shared: bool,
     pub warnings: Vec<String>,
 }
@@ -94,8 +100,16 @@ impl Disk {
     pub fn complete(&self) -> bool {
         self.logical_bytes.is_some() && self.allocated_bytes.is_some()
     }
-    fn valid(&self) -> bool {
-        if self.warnings.len() > 48 || !self.warnings.iter().all(|s| store::code(s)) {
+    fn valid(&self, version: u32) -> bool {
+        let expect_split = version >= 2 && !self.shared && self.logical_bytes.is_some();
+        if self.warnings.len() > 48
+            || !self.warnings.iter().all(|s| store::code(s))
+            || self.breakdown.is_some() != expect_split
+            || self
+                .breakdown
+                .as_ref()
+                .is_some_and(|dirs| !dirs.valid(self))
+        {
             return false;
         }
         match self.logical_bytes {
@@ -136,13 +150,13 @@ fn disk_sample(
         s.warnings.extend(data.scan.warnings);
         return s;
     }
-    let bytes = |n: &str, id: DirectoryId| {
+    let usage = |n: &str, id: DirectoryId| {
         data.space
             .iter()
             .find(|r| r.path == n && r.identity == id && r.kind == "directory")
-            .map(|r| r.logical_bytes())
+            .map(Usage::from)
     };
-    let (Some(tmp), Some(work)) = (bytes("tmp", ids[1]), bytes("work", ids[2])) else {
+    let (Some(temp), Some(work)) = (usage("tmp", ids[1]), usage("work", ids[2])) else {
         return Disk::unknown("identity_changed");
     };
     let shared = data
@@ -157,13 +171,19 @@ fn disk_sample(
     if data.stats.allocated_bytes.is_none() {
         warnings.push("allocation_unavailable".into())
     }
-    Disk {
+    let sample = Disk {
         logical_bytes: Some(data.scan.logical_bytes),
         allocated_bytes: data.stats.allocated_bytes,
-        temp_bytes: (!shared).then_some(tmp),
-        work_bytes: (!shared).then_some(work),
+        temp_bytes: (!shared).then_some(temp.logical_bytes),
+        work_bytes: (!shared).then_some(work.logical_bytes),
+        breakdown: (!shared).then_some(Directories { temp, work }),
         shared,
         warnings,
+    };
+    if sample.valid(TRACE_VERSION) {
+        sample
+    } else {
+        Disk::unknown("incomplete_scan")
     }
 }
 
@@ -195,7 +215,7 @@ pub struct Trace {
 
 impl Trace {
     fn valid(&self) -> bool {
-        if self.schema_version != 1
+        if !matches!(self.schema_version, 1 | TRACE_VERSION)
             || !(2..=3600).contains(&self.watch_seconds)
             || self.points.is_empty()
             || self.points.len() > MAX_POINTS
@@ -205,7 +225,7 @@ impl Trace {
         let mut previous = None;
         let mut known = HashMap::new();
         for p in &self.points {
-            if !p.disk.valid()
+            if !p.disk.valid(self.schema_version)
                 || (p.gap_before && (!self.coarsened || previous.is_none()))
                 || (!p.after_exit && p.offset_ms > self.root_elapsed_ms)
                 || (p.after_exit

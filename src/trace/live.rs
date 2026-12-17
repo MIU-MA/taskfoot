@@ -132,7 +132,7 @@ impl Channel {
             points[0].gap_before = false;
             let snapshot = Trace {
                 provisional: true,
-                schema_version: 1,
+                schema_version: t.schema_version,
                 run_id: t.run_id,
                 watch_seconds: t.watch_seconds,
                 root_elapsed_ms: if end.after_exit {

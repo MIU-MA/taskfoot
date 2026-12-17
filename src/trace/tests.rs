@@ -231,6 +231,146 @@ fn empty_and_missing_end_are_distinct_and_do_not_keep_live_alerts() {
 }
 
 #[test]
+fn separate_directory_intervals_respect_gaps_and_different_allocation_peaks() {
+    let mut t = trace(&[2, 7, 9, 9]);
+    t.schema_version = TRACE_VERSION;
+    t.root_elapsed_ms = 2500;
+    t.points[0].after_exit = false;
+    for (p, allocated) in t.points.iter_mut().zip([1, 2, 8, 4]) {
+        let n = p.disk.logical_bytes.unwrap();
+        p.disk.allocated_bytes = Some(allocated * M);
+        p.disk.breakdown = Some(Directories {
+            temp: Usage {
+                logical_bytes: n,
+                allocated_bytes: p.disk.allocated_bytes,
+                file_count: 1,
+                dependency_bytes: n,
+                ..Default::default()
+            },
+            work: Usage {
+                allocated_bytes: Some(0),
+                ..Default::default()
+            },
+        });
+    }
+    assert!(t.valid());
+    let s = t.summary();
+    let observed = s.observed_directory_delta.unwrap();
+    assert_eq!(observed.temp.logical_bytes, i128::from(7 * M));
+    assert_eq!(observed.temp.allocated_bytes, Some(i128::from(3 * M)));
+    assert_eq!(
+        s.post_directory_delta.unwrap().temp.logical_bytes,
+        i128::from(2 * M)
+    );
+    let dirs = s.directory_trends.unwrap();
+    assert!(dirs.work.largest_file_growth.is_none());
+    assert_eq!(dirs.temp.max_sampled_logical_bytes, 9 * M);
+    assert_eq!(dirs.temp.max_sampled_allocated_bytes, Some(8 * M));
+    let files = dirs.temp.largest_file_growth.unwrap();
+    let allocation = dirs.temp.largest_allocation_growth.unwrap();
+    assert_eq!((files.from_ms, files.to_ms), (2000, 6500));
+    assert_eq!(files.change.dependency_bytes, i128::from(5 * M));
+    assert_eq!((allocation.from_ms, allocation.to_ms), (6500, 8500));
+    assert_eq!(allocation.change.allocated_bytes, Some(i128::from(6 * M)));
+    t.points[1].disk.allocated_bytes = None;
+    t.points[1]
+        .disk
+        .breakdown
+        .as_mut()
+        .unwrap()
+        .temp
+        .allocated_bytes = None;
+    assert!(t.valid());
+    let s = t.summary();
+    let observed = s.observed_directory_delta.unwrap();
+    assert_eq!(observed.temp.logical_bytes, i128::from(7 * M));
+    assert_eq!(observed.temp.allocated_bytes, None);
+    assert_eq!(observed.work.allocated_bytes, Some(0));
+    assert!(
+        s.directory_trends
+            .unwrap()
+            .temp
+            .largest_allocation_growth
+            .is_none()
+    );
+    t.coarsened = true;
+    t.points[1].gap_before = true;
+    assert!(t.valid());
+    let s = t.summary();
+    assert!(s.observed_directory_delta.is_none());
+    assert_eq!(
+        s.directory_trends
+            .unwrap()
+            .temp
+            .largest_file_growth
+            .unwrap()
+            .from_ms,
+        6500
+    );
+    t.points[1].disk = Disk::unknown("scan_limit");
+    assert!(t.valid());
+    let s = t.summary();
+    assert!(
+        s.directory_trends
+            .unwrap()
+            .temp
+            .largest_file_growth
+            .is_none()
+    );
+    assert!(s.observed_directory_delta.is_none() && s.post_directory_delta.is_none());
+}
+
+#[test]
+fn reject_an_inconsistent_breakdown_without_guessing_the_composition_of_old_samples() {
+    let mut t = trace(&[1, 2]);
+    assert!(t.valid());
+    assert!(t.summary().observed_directory_delta.is_none());
+    t.schema_version = TRACE_VERSION;
+    assert!(!t.valid());
+    for p in &mut t.points {
+        let n = p.disk.logical_bytes.unwrap();
+        let empty = Usage {
+            allocated_bytes: Some(0),
+            ..Default::default()
+        };
+        p.disk.breakdown = Some(Directories {
+            temp: Usage {
+                logical_bytes: n,
+                file_count: 1,
+                other_bytes: n,
+                ..empty
+            },
+            work: empty,
+        });
+    }
+    assert!(t.valid());
+    let original = t.points[0].disk.clone();
+    let mut mutate = |edit: fn(&mut Directories<Usage<u64>>)| {
+        let mut bad = original.clone();
+        edit(bad.breakdown.as_mut().unwrap());
+        t.points[0].disk = bad;
+        assert!(!t.valid());
+    };
+    mutate(|d| d.temp.other_bytes = 0);
+    mutate(|d| d.temp.logical_bytes = u64::MAX);
+    mutate(|d| d.temp.protected_bytes = u64::MAX);
+    mutate(|d| d.temp.file_count = 0);
+    mutate(|d| d.temp.allocated_bytes = Some(1));
+    mutate(|d| d.work.file_count = u64::MAX);
+    mutate(|d| {
+        d.temp.allocated_bytes = Some(u64::MAX);
+        d.work.file_count = 1;
+        d.work.allocated_bytes = Some(1);
+    });
+    t.points[0].disk = original;
+    t.points[0].disk.shared = true;
+    assert!(!t.valid());
+    t.points[0].disk.shared = false;
+    t.schema_version = 1;
+    assert!(!t.valid());
+}
+
+#[test]
 fn inconsistent_or_unsafe_saved_points_are_rejected() {
     let original = trace(&[12, 13, 14, 15, 16]);
     let mut t: Trace = serde_json::from_slice(&serde_json::to_vec(&original).unwrap()).unwrap();

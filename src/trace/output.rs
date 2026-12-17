@@ -1,6 +1,6 @@
 use super::{
-    Budget, Disk, Serialize, Summary, Trace, Uuid, analysis::delta, disk, disk_sample, io, ledger,
-    store,
+    Budget, Directories, DirectoryTrend, Disk, Serialize, Summary, Trace, Usage, Uuid,
+    analysis::delta, disk, disk_sample, io, ledger, store,
 };
 use crate::{
     failure,
@@ -30,6 +30,7 @@ pub struct Resources {
     pub allocated_delta_bytes: Option<i128>,
     pub temp_delta_bytes: Option<i128>,
     pub work_delta_bytes: Option<i128>,
+    pub directory_delta: Option<Directories<Usage<i128>>>,
     pub warnings: Vec<String>,
 }
 
@@ -123,14 +124,15 @@ pub(crate) fn for_history(
     }
     let complete =
         trace.as_ref().is_some_and(Trace::complete) && current.as_ref().is_none_or(Disk::complete);
+    let endpoints = trace
+        .as_ref()
+        .filter(|t| row.source == Source::Command && !t.provisional)
+        .and_then(|t| t.points.last())
+        .map(|p| &p.disk)
+        .zip(current.as_ref());
     let compare = |get: fn(&Disk) -> Option<u64>| {
-        if row.source != Source::Command || trace.as_ref()?.provisional {
-            return None;
-        }
-        delta(
-            get(&trace.as_ref()?.points.last()?.disk),
-            get(current.as_ref()?),
-        )
+        let (before, after) = endpoints?;
+        delta(get(before), get(after))
     };
     Ok(Resources {
         schema_version: 1,
@@ -147,6 +149,7 @@ pub(crate) fn for_history(
         allocated_delta_bytes: compare(|d| d.allocated_bytes),
         temp_delta_bytes: compare(|d| d.temp_bytes),
         work_delta_bytes: compare(|d| d.work_bytes),
+        directory_delta: endpoints.and_then(|(a, b)| Some(a.breakdown?.change(&b.breakdown?))),
         trace,
         summary,
         current,
@@ -197,6 +200,95 @@ fn storage(d: &Disk) -> String {
         amount(d.work_bytes)
     )
 }
+fn composition(s: &mut String, dirs: &Directories<Usage<u64>>) {
+    for (name, row) in [("临时 tmp", &dirs.temp), ("工作 work", &dirs.work)] {
+        if row.file_count == 0 {
+            continue;
+        }
+        let _ = write!(
+            s,
+            "  {name}    {} 个文件 · NTFS 分配 {}",
+            row.file_count,
+            amount(row.allocated_bytes)
+        );
+        for (label, bytes) in [
+            ("依赖", row.dependency_bytes),
+            ("归档", row.archive_bytes),
+            ("保护", row.protected_bytes),
+            ("其他", row.other_bytes),
+        ] {
+            if bytes > 0 {
+                let _ = write!(s, " · {label} {}", size(bytes));
+            }
+        }
+        s.push('\n');
+    }
+}
+
+fn difference(row: &Usage<i128>) -> String {
+    let mut line = format!(
+        "文件 {} · NTFS 分配 {}",
+        change(Some(row.logical_bytes)),
+        change(row.allocated_bytes)
+    );
+    if row.file_count != 0 {
+        let _ = write!(line, " · 文件数 {:+}", row.file_count);
+    }
+    for (label, bytes) in [
+        ("依赖", row.dependency_bytes),
+        ("归档", row.archive_bytes),
+        ("保护", row.protected_bytes),
+        ("其他", row.other_bytes),
+    ] {
+        if bytes != 0 {
+            let _ = write!(line, " · {label}{}", change(Some(bytes)));
+        }
+    }
+    line
+}
+
+fn directory_changes(s: &mut String, dirs: &Directories<Usage<i128>>) {
+    for (name, row) in [("临时 tmp", &dirs.temp), ("工作 work", &dirs.work)] {
+        if row.file_count != 0
+            || row.allocated_bytes.is_some_and(|v| v != 0)
+            || [
+                row.dependency_bytes,
+                row.archive_bytes,
+                row.protected_bytes,
+                row.other_bytes,
+            ]
+            .iter()
+            .any(|&v| v != 0)
+        {
+            let _ = writeln!(s, "  {name}    {}", difference(row));
+        }
+    }
+}
+
+fn growth_intervals(s: &mut String, trends: &Directories<DirectoryTrend>) {
+    for (name, trend) in [("临时 tmp", &trends.temp), ("工作 work", &trends.work)] {
+        let file = trend.largest_file_growth.as_ref();
+        let allocation = trend.largest_allocation_growth.as_ref();
+        let same = file
+            .zip(allocation)
+            .is_some_and(|(a, b)| a.from_ms == b.from_ms && a.to_ms == b.to_ms);
+        for (label, interval) in [
+            (if same { "文件和分配" } else { "文件" }, file),
+            ("分配", allocation.filter(|_| !same)),
+        ] {
+            if let Some(i) = interval {
+                let _ = writeln!(
+                    s,
+                    "  {name} {label}增量最大    启动后 {:.1}–{:.1} 秒 · {}",
+                    i.from_ms as f64 / 1000.,
+                    i.to_ms as f64 / 1000.,
+                    difference(&i.change)
+                );
+            }
+        }
+    }
+}
+
 pub fn render(data: &Resources) -> String {
     let mut s = format!(
         "{}  ·  {}  ·  {}\n",
@@ -238,6 +330,9 @@ pub fn render(data: &Resources) -> String {
             amount(a.last_working_set_sum_bytes)
         );
         let _ = writeln!(s, "目录留存    {}", storage(&last.disk));
+        if let Some(dirs) = &last.disk.breakdown {
+            composition(&mut s, dirs);
+        }
         if a.samples > 1 {
             let _ = writeln!(
                 s,
@@ -262,6 +357,9 @@ pub fn render(data: &Resources) -> String {
                 change(a.observed_logical_delta_bytes),
                 change(a.observed_allocated_delta_bytes)
             );
+            if let Some(dirs) = &a.observed_directory_delta {
+                directory_changes(&mut s, dirs);
+            }
         }
         if a.post_samples > 1 {
             let _ = writeln!(
@@ -270,6 +368,12 @@ pub fn render(data: &Resources) -> String {
                 change(a.post_logical_delta_bytes),
                 change(a.post_allocated_delta_bytes)
             );
+            if let Some(dirs) = &a.post_directory_delta {
+                directory_changes(&mut s, dirs);
+            }
+        }
+        if let Some(trends) = &a.directory_trends {
+            growth_intervals(&mut s, trends);
         }
         if a.growing_at_end > 0 {
             let _ = writeln!(
@@ -433,13 +537,18 @@ pub fn render(data: &Resources) -> String {
     }
     if let Some(d) = &data.current {
         let _ = writeln!(s, "本次复测    {}", storage(d));
+        if let Some(dirs) = &d.breakdown {
+            composition(&mut s, dirs);
+        }
         let _ = writeln!(
             s,
             "相对末次    文件 {} · NTFS 分配 {}",
             change(data.logical_delta_bytes),
             change(data.allocated_delta_bytes)
         );
-        if data.temp_delta_bytes.is_some() && data.work_delta_bytes.is_some() {
+        if let Some(dirs) = &data.directory_delta {
+            directory_changes(&mut s, dirs);
+        } else if data.temp_delta_bytes.is_some() && data.work_delta_bytes.is_some() {
             let _ = writeln!(
                 s,
                 "分目录变化  临时 {} · 工作 {}",

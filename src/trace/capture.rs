@@ -47,7 +47,7 @@ impl Recorder {
             ids: [h.start.home, h.start.temp, ctx.work],
             instances: HashMap::new(),
             trace: Trace {
-                schema_version: 1,
+                schema_version: super::TRACE_VERSION,
                 provisional: false,
                 run_id: h.start.run_id,
                 root_elapsed_ms: 0,

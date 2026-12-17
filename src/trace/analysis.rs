@@ -1,4 +1,6 @@
-use super::{HashMap, Member, Memory, Serialize, Trace};
+use super::{
+    Directories, DirectoryTrend, HashMap, Member, Memory, Serialize, Trace, Usage, storage,
+};
 
 const MIB: u64 = 1024 * 1024;
 const MIN_STEP: u64 = 256 * 1024;
@@ -155,6 +157,9 @@ pub struct Summary {
     pub observed_allocated_delta_bytes: Option<i128>,
     pub post_logical_delta_bytes: Option<i128>,
     pub post_allocated_delta_bytes: Option<i128>,
+    pub observed_directory_delta: Option<Directories<Usage<i128>>>,
+    pub post_directory_delta: Option<Directories<Usage<i128>>>,
+    pub directory_trends: Option<Directories<DirectoryTrend>>,
     pub signals: Vec<Signal>,
 }
 
@@ -365,7 +370,7 @@ impl<'a> Series<'a> {
 }
 
 impl Trace {
-    fn time(&self, p: &super::Point) -> u64 {
+    pub(super) fn time(&self, p: &super::Point) -> u64 {
         if p.after_exit {
             self.root_elapsed_ms.saturating_add(p.offset_ms)
         } else {
@@ -486,6 +491,9 @@ impl Trace {
             observed_allocated_delta_bytes: change(&self.points, |d| d.allocated_bytes),
             post_logical_delta_bytes: change(post, |d| d.logical_bytes),
             post_allocated_delta_bytes: change(post, |d| d.allocated_bytes),
+            observed_directory_delta: storage::changes(&self.points),
+            post_directory_delta: storage::changes(post),
+            directory_trends: self.directory_trends(),
         }
     }
 }
