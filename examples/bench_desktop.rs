@@ -490,8 +490,13 @@ fn main() -> io::Result<()> {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    if env::args_os().skip(1).eq([OsString::from("--resources")]) {
-        return trace_bench::run(&binary()?);
+    if env::args_os().nth(1).as_deref() == Some(OsStr::new("--resources")) {
+        let stress = env::args_os().skip(2).eq([OsString::from("--stress")]);
+        check(
+            stress || env::args_os().count() == 2,
+            "用法为 --resources [--stress]",
+        )?;
+        return trace_bench::run(&binary()?, stress);
     }
     let (repeat, compare) = options(env::args_os().skip(1))?;
     let exe = binary()?;

@@ -106,7 +106,7 @@ impl Recorder {
         let disk = if !boundary && self.disk_retry.is_some_and(|when| Instant::now() < when) {
             super::Disk::unknown("disk_backoff")
         } else {
-            let sample = disk_sample(&self.home, self.ids, TICK_BUDGET, None);
+            let sample = disk_sample(&self.home, self.ids, TICK_BUDGET, None, None);
             self.disk_retry = sample
                 .warnings
                 .iter()

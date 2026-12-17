@@ -261,7 +261,7 @@ pub fn dispatch(args: Vec<std::ffi::OsString>) -> i32 {
         Action::Baselines(path, top) => baseline::list(&path, top, json),
         Action::Changes(path, id) => baseline::compare(&path, id, json),
         Action::Bill(id) => operations::bill(id, json),
-        Action::Trace(id, now) => trace::run(id, now, json),
+        Action::Trace(id, now, top) => trace::run(id, now, top, json),
         Action::Audit(id, top) => audit::run(id, top, json),
         Action::Vault => operations::vault(json),
         Action::Timeline(limit, out) => timeline::run(limit, out.as_deref(), json),

@@ -1,5 +1,5 @@
 use super::{
-    Budget, Directories, DirectoryTrend, Disk, Serialize, Summary, Trace, Usage, Uuid,
+    Budget, Directories, DirectoryTrend, Disk, FileRanking, Serialize, Summary, Trace, Usage, Uuid,
     analysis::delta, disk, disk_sample, io, ledger, store,
 };
 use crate::{
@@ -26,6 +26,8 @@ pub struct Resources {
     pub trace: Option<Trace>,
     pub summary: Option<Summary>,
     pub current: Option<Disk>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_ranking: Option<FileRanking>,
     pub logical_delta_bytes: Option<i128>,
     pub allocated_delta_bytes: Option<i128>,
     pub temp_delta_bytes: Option<i128>,
@@ -39,6 +41,7 @@ fn remeasure(
     source: Source,
     turns: bool,
     progress: Option<&disk::Progress>,
+    ranking: Option<&mut FileRanking>,
 ) -> io::Result<Disk> {
     let ctx = ledger::context(h)?;
     if ctx.origin != source || ctx.codex_turns != turns {
@@ -56,13 +59,28 @@ fn remeasure(
     }
     let dir = store::checked(&owner.start)?;
     let ids = [owner.start.home, owner.start.temp, registered.work];
-    Ok(disk_sample(&dir.path, ids, Budget::default(), progress))
+    Ok(disk_sample(
+        &dir.path,
+        ids,
+        Budget::default(),
+        progress,
+        ranking,
+    ))
 }
 
 pub fn inspect(id: Uuid, now: bool, progress: Option<&disk::Progress>) -> io::Result<Resources> {
+    inspect_with_files(id, now, None, progress)
+}
+
+fn inspect_with_files(
+    id: Uuid,
+    now: bool,
+    top: Option<usize>,
+    progress: Option<&disk::Progress>,
+) -> io::Result<Resources> {
     let h = store::load(id)?;
     let row = timeline::row(&h)?;
-    for_history(&h, &row, now, progress)
+    for_history(&h, &row, now, progress, top)
 }
 
 pub(crate) fn for_history(
@@ -70,6 +88,7 @@ pub(crate) fn for_history(
     row: &Row,
     now: bool,
     progress: Option<&disk::Progress>,
+    top: Option<usize>,
 ) -> io::Result<Resources> {
     if h.start.started_at != row.started_at || h.start.label != row.label {
         return Err(ledger::invalid());
@@ -86,9 +105,20 @@ pub(crate) fn for_history(
         (None, false)
     };
     let summary = trace.as_ref().map(Trace::summary);
+    let mut file_ranking = top.map(|limit| FileRanking {
+        limit,
+        order: "allocated_bytes",
+        files: None,
+    });
     let current = now.then(|| {
-        remeasure(h, row.source, row.codex_turns, progress)
-            .unwrap_or_else(|_| Disk::unknown("unverified_registration"))
+        remeasure(
+            h,
+            row.source,
+            row.codex_turns,
+            progress,
+            file_ranking.as_mut(),
+        )
+        .unwrap_or_else(|_| Disk::unknown("unverified_registration"))
     });
     let mut warnings = std::collections::BTreeSet::new();
     if row.source != Source::Command {
@@ -153,6 +183,7 @@ pub(crate) fn for_history(
         trace,
         summary,
         current,
+        file_ranking,
         holds: row.holds.clone(),
         warnings: warnings.into_iter().collect(),
     })
@@ -287,6 +318,39 @@ fn growth_intervals(s: &mut String, trends: &Directories<DirectoryTrend>) {
             }
         }
     }
+}
+
+fn render_ranking(s: &mut String, ranking: &FileRanking) {
+    let Some(files) = &ranking.files else {
+        s.push_str("文件排行不可用    登记目录或 NTFS 分配量未能完整核实。\n");
+        return;
+    };
+    let _ = writeln!(
+        s,
+        "当前文件    按 NTFS 分配量取前 {} 项 · 隐藏保护项和硬链接",
+        ranking.limit
+    );
+    if files.is_empty() {
+        s.push_str("  没有符合排行条件的文件。\n");
+    }
+    for (i, f) in files.iter().enumerate() {
+        let category = match f.kind {
+            "dependency" => "依赖",
+            "archive" => "归档",
+            _ => "其他",
+        };
+        let _ = writeln!(
+            s,
+            "  {}. {}    分配 {} · 文件 {} · {}    {}",
+            i + 1,
+            f.path,
+            size(f.allocated_bytes),
+            size(f.logical_bytes),
+            category,
+            f.modified_at.as_deref().unwrap_or("时间未知")
+        );
+    }
+    s.push_str("文件名仅供定位，归档可能含唯一成果。排行不能证明文件由本任务写入或可以删除。\n");
 }
 
 pub fn render(data: &Resources) -> String {
@@ -557,6 +621,9 @@ pub fn render(data: &Resources) -> String {
             );
         }
     }
+    if let Some(ranking) = &data.file_ranking {
+        render_ranking(&mut s, ranking);
+    }
     for w in &data.warnings {
         let _ = writeln!(s, "提示        {}", warning(w));
     }
@@ -566,8 +633,8 @@ pub fn render(data: &Resources) -> String {
     s.push_str("范围仅含登记的 tmp 与 work。数值变化不代表可释放空间。进程均为历史快照。\n");
     s
 }
-pub(crate) fn run(id: Uuid, now: bool, json: bool) -> i32 {
-    let Ok(data) = inspect(id, now, None) else {
+pub(crate) fn run(id: Uuid, now: bool, top: Option<usize>, json: bool) -> i32 {
+    let Ok(data) = inspect_with_files(id, now, top, None) else {
         return failure(
             json,
             3,

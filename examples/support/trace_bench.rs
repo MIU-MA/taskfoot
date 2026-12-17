@@ -16,7 +16,7 @@ fn memory(process: HANDLE) -> io::Result<(usize, usize)> {
     Ok((m.PeakWorkingSetSize, m.PeakPagefileUsage))
 }
 
-fn observe(app: &App, handle: HANDLE) -> io::Result<()> {
+fn observe(app: &App, handle: HANDLE, stress: bool) -> io::Result<()> {
     let begin = Instant::now();
     app.counters("读取运行中采样")?;
     let mut peaks = (0, 0);
@@ -41,7 +41,10 @@ fn observe(app: &App, handle: HANDLE) -> io::Result<()> {
         mib(peaks.1)
     );
     app.counters("自动切换至历史")?;
-    for i in 1..=40 {
+    // The first focus change can load input services. In the stress test,
+    // give focus to the blank margin before exercising either chart.
+    let (start, end) = if stress { (0, 400) } else { (1, 40) };
+    for i in start..=end {
         let mut pid = 0;
         let mut bounds = RECT::default();
         // SAFETY: check the still-live process and window we created in
@@ -62,15 +65,34 @@ fn observe(app: &App, handle: HANDLE) -> io::Result<()> {
             )?;
             let w = (bounds.right * 96 + dpi / 2) / dpi;
             let h = (bounds.bottom * 96 + dpi / 2) / dpi;
-            let end = w - if w >= 860 { 24 } else { 16 };
-            let x = px(end - 38);
-            let y = px(if h >= 640 {
-                168
-            } else if h >= 585 {
-                154
+            // Mirror the two read-only task_body plots in the --history view.
+            let margin = if w >= 860 { 24 } else { 16 };
+            let content = (w - 2 * margin).min(1400);
+            let nav = (content * 26 / 100).clamp(196, 292);
+            let body = content - nav - if content > 812 { 16 } else { 12 };
+            let gap = if body >= 600 { 16 } else { 12 };
+            let half = (body - gap) / 2;
+            let left = (w - content) / 2 + content - body;
+            let right = left + 2 * half + gap;
+            let top = if h >= 640 { 71 } else { 57 } + 1;
+            let panel_y = top + if h - 26 - top < 500 { 71 } else { 82 };
+            let x = px(if i == 0 {
+                4
+            } else if stress && i % 2 == 0 {
+                left + half - 52
             } else {
-                143
+                right - 52
             });
+            let y = px(panel_y + 21);
+            if i == start {
+                println!(
+                    "客户区 {w} × {h} DIP    DPI {dpi}    图表开关 ({}, {}) / ({}, {})",
+                    left + half - 52,
+                    panel_y + 21,
+                    right - 52,
+                    panel_y + 21
+                );
+            }
             let at = (x | (y << 16)) as isize;
             check(
                 PostMessageW(app.hwnd, WM_LBUTTONDOWN, 1, at) != 0
@@ -79,7 +101,10 @@ fn observe(app: &App, handle: HANDLE) -> io::Result<()> {
             )?;
         }
         thread::sleep(Duration::from_millis(60));
-        if i % 10 == 0 {
+        if i == 0 {
+            thread::sleep(Duration::from_millis(700));
+            app.counters("只点击空白边距")?;
+        } else if i == 1 || i == 10 || i == 40 || i % 100 == 0 {
             app.counters(&format!("切换 {i} 次"))?;
         }
     }
@@ -90,8 +115,9 @@ fn observe(app: &App, handle: HANDLE) -> io::Result<()> {
     app.close()
 }
 
-pub(super) fn run(gui: &Path) -> io::Result<()> {
+pub(super) fn run(gui: &Path, stress: bool) -> io::Result<()> {
     fixture::run(gui, |root, project, _, wrapper| {
-        App::start(gui, root, project, true).and_then(|a| observe(&a, wrapper.as_raw_handle()))
+        App::start(gui, root, project, true)
+            .and_then(|a| observe(&a, wrapper.as_raw_handle(), stress))
     })
 }

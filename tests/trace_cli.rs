@@ -197,6 +197,12 @@ fn default_is_bounded_and_new_switches_are_strict() {
     lab.call(&["trace", "../tmp", "--json"], 2);
     let id = Uuid::new_v4().to_string();
     lab.call(&["trace", &id, "--now", "--now", "--json"], 2);
+    lab.call(&["trace", &id, "--top", "5"], 2);
+    lab.call(&["trace", &id, "--now", "--top"], 2);
+    lab.call(&["trace", &id, "--now", "--top", "3", "--top", "1"], 2);
+    for bad in ["0", "129", "-1", "+5", "3.0", "18446744073709551616"] {
+        lab.call(&["trace", &id, "--now", "--top", bad, "--json"], 2);
+    }
     lab.call(&["trace", &id, "--deep", "--json"], 2);
     lab.resource(&id, false, 3);
     assert!(!lab.base.join("TaskFoot").exists());
@@ -300,6 +306,121 @@ fn running_samples_and_private_arguments_never_leak_into_a_trace() {
     assert!(legacy["summary"].is_null() && legacy["trace"].is_null());
     assert!(legacy["logical_delta_bytes"].is_null());
     assert_eq!(legacy["current"]["logical_bytes"], 714);
+}
+
+#[test]
+fn file_ranking_is_opt_in_current_only_bounded_and_ordered_by_allocation() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE};
+    let lab = Lab::new();
+    let id = lab.wrap(
+        &[],
+        &[
+            "--file",
+            "node_modules/dep/marker.bin",
+            "1048576",
+            "--work-file",
+            "中文 目录/b.bin",
+            "524288",
+            "--work-file",
+            "中文 目录/a.bin",
+            "524288",
+            "--file",
+            "empty",
+            "0",
+        ],
+        0,
+    );
+    let root = lab.home(&id);
+    let original = fs::read(root.join("trace.json")).unwrap();
+    let tmp = root.join("tmp");
+    let work = root.join("work");
+    let sparse = fs::File::create_new(tmp.join("sparse.zip")).unwrap();
+    let mut used = 0;
+    // SAFETY: the handle belongs to the new file in this test's own fixture.
+    assert_ne!(
+        unsafe {
+            DeviceIoControl(
+                sparse.as_raw_handle(),
+                FSCTL_SET_SPARSE,
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut used,
+                std::ptr::null_mut(),
+            )
+        },
+        0
+    );
+    sparse.set_len(128 * M).unwrap();
+    drop(sparse);
+    for name in [
+        format!("{PRIVATE}.sqlite"),
+        format!(".env.{PRIVATE}"),
+        format!("node_modules/dep/{PRIVATE}.db"),
+        format!("{PRIVATE}.rs"),
+    ] {
+        fs::File::create_new(tmp.join(name))
+            .unwrap()
+            .set_len(2 * M)
+            .unwrap();
+    }
+    fs::create_dir(work.join("outputs")).unwrap();
+    fs::File::create_new(work.join("outputs").join(PRIVATE))
+        .unwrap()
+        .set_len(2 * M)
+        .unwrap();
+    let secret_link = tmp.join(format!("hardlink-{PRIVATE}"));
+    fs::File::create_new(&secret_link)
+        .unwrap()
+        .set_len(2 * M)
+        .unwrap();
+    fs::hard_link(&secret_link, work.join(PRIVATE)).unwrap();
+    fs::File::create_new(root.join("not-registered"))
+        .unwrap()
+        .set_len(2 * M)
+        .unwrap();
+    let normal = lab.resource(&id, true, 0);
+    assert!(normal.get("file_ranking").is_none());
+    assert!(normal["current"]["shared"].as_bool().unwrap());
+    assert!(!normal.to_string().contains("marker.bin"));
+    let ranked = |top| {
+        let out = lab.call(&["trace", &id, "--json", "--top", top, "--now"], 0);
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(value["current"], normal["current"]);
+        assert_eq!(value["trace"], normal["trace"]);
+        assert_eq!(value["file_ranking"]["order"], "allocated_bytes");
+        assert_eq!(
+            value["file_ranking"]["limit"],
+            top.parse::<usize>().unwrap()
+        );
+        value["file_ranking"]["files"].as_array().unwrap().clone()
+    };
+    let all = ranked("128");
+    assert_eq!(all.len(), 4, "{all:?}");
+    assert_eq!(ranked("2"), all[..2]);
+    assert_eq!(ranked("1"), all[..1]);
+    assert_eq!(all[0]["path"], "tmp/node_modules/dep/marker.bin");
+    assert_eq!(all[0]["kind"], "dependency");
+    assert_eq!(all[1]["path"], "work/中文 目录/a.bin");
+    assert_eq!(all[2]["path"], "work/中文 目录/b.bin");
+    assert_eq!(all[2]["kind"], "other");
+    assert_eq!(all[3]["path"], "tmp/sparse.zip");
+    assert_eq!(all[3]["logical_bytes"], 128 * M);
+    assert_eq!(all[3]["allocated_bytes"], 0);
+    assert_eq!(all[3]["kind"], "archive");
+    assert!(
+        all.iter()
+            .all(|f| f["modified_at"].is_string() && f.get("file_id").is_none())
+    );
+    let text =
+        String::from_utf8(lab.call(&["trace", &id, "--now", "--top", "2"], 0).stdout).unwrap();
+    assert!(text.contains("work/中文 目录/a.bin") && !text.contains("work/中文 目录/b.bin"));
+    assert!(text.contains("不能证明") && !text.contains("sparse.zip"));
+    assert_eq!(original, fs::read(root.join("trace.json")).unwrap());
+    assert!(!String::from_utf8(original).unwrap().contains("marker.bin"));
+    assert_eq!(lab.resource(&id, true, 0), normal);
 }
 
 #[test]
@@ -410,6 +531,14 @@ fn recheck_changes_and_shared_storage_are_identity_bound() {
     fs::write(outside.join("sentinel"), [7; 98]).unwrap();
     junction::link(&lab.base, &escape, &outside);
     let skipped = lab.resource(&id, true, 4);
+    let ranked = || {
+        let out = lab.call(&["trace", &id, "--now", "--top", "3", "--json"], 4);
+        let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["file_ranking"]["limit"], 3);
+        assert_eq!(json["file_ranking"]["files"], Value::Null);
+        assert!(!json.to_string().contains("payload.zip"));
+    };
+    ranked();
     assert!(
         skipped["warnings"]
             .as_array()
@@ -444,6 +573,7 @@ fn recheck_changes_and_shared_storage_are_identity_bound() {
             fs::create_dir(&work).unwrap()
         }
         let x = lab.resource(&id, true, 4);
+        ranked();
         assert!(x["logical_delta_bytes"].is_null() && x["allocated_delta_bytes"].is_null());
         assert!(x["current"]["logical_bytes"].is_null());
         assert!(x["current"]["breakdown"].is_null() && x["directory_delta"].is_null());

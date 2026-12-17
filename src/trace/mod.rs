@@ -128,13 +128,23 @@ impl Disk {
     }
 }
 
+/// Opt-in details kept separate from the serializable time series.
+#[derive(Serialize)]
+pub struct FileRanking {
+    pub limit: usize,
+    pub order: &'static str,
+    pub files: Option<Vec<disk::RankedFile>>,
+}
+
 fn disk_sample(
     path: &Path,
     ids: [DirectoryId; 3],
     budget: Budget,
     progress: Option<&disk::Progress>,
+    ranking: Option<&mut FileRanking>,
 ) -> Disk {
-    let data = match disk::run_storage(path, ids, budget, progress) {
+    let limit = ranking.as_ref().map_or(0, |r| r.limit);
+    let (data, files) = match disk::run_storage(path, ids, budget, progress, limit) {
         Ok(v) => v,
         Err(e) => {
             return Disk::unknown(match e.kind() {
@@ -181,6 +191,11 @@ fn disk_sample(
         warnings,
     };
     if sample.valid(TRACE_VERSION) {
+        if sample.complete()
+            && let Some(result) = ranking
+        {
+            result.files = Some(files);
+        }
         sample
     } else {
         Disk::unknown("incomplete_scan")

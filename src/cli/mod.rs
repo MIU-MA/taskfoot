@@ -14,7 +14,7 @@ pub enum Action {
     Baselines(PathBuf, usize),
     Changes(PathBuf, Reference),
     Bill(Uuid),
-    Trace(Uuid, bool),
+    Trace(Uuid, bool, Option<usize>),
     Audit(Option<Uuid>, usize),
     Vault,
     Timeline(usize, Option<PathBuf>),
@@ -323,8 +323,32 @@ pub fn parse(mut args: Vec<OsString>) -> Option<(Action, bool)> {
         }
         "vault" if args.is_empty() => Action::Vault,
         "bill" if args.len() == 1 => Action::Bill(parse_id(&args[0])?),
-        "trace" if args.len() == 1 || args.len() == 2 && args[1] == "--now" => {
-            Action::Trace(parse_id(&args[0])?, args.len() == 2)
+        "trace" => {
+            let mut options = args.iter();
+            let id = parse_id(options.next()?)?;
+            let mut now = false;
+            let mut top = None;
+            while let Some(flag) = options.next() {
+                match flag.to_str()? {
+                    "--now" if !now => now = true,
+                    "--top" if top.is_none() => {
+                        let value = options.next()?.to_str()?;
+                        if !value.bytes().all(|v| v.is_ascii_digit()) {
+                            return None;
+                        }
+                        let limit = value.parse::<usize>().ok()?;
+                        if !(1..=128).contains(&limit) {
+                            return None;
+                        }
+                        top = Some(limit);
+                    }
+                    _ => return None,
+                }
+            }
+            if top.is_some() && !now {
+                return None;
+            }
+            Action::Trace(id, now, top)
         }
         "audit" if args.is_empty() => Action::Audit(None, 10),
         "audit" if args.len() == 1 => Action::Audit(Some(parse_id(&args[0])?), 0),

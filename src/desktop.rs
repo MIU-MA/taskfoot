@@ -69,7 +69,7 @@ pub fn tracking(
 ) -> io::Result<(Row, Option<Box<Resources>>)> {
     let h = store::load(id)?;
     let mut row = crate::timeline::row(&h)?;
-    let data = crate::trace::for_history(&h, &row, now, Some(progress))
+    let data = crate::trace::for_history(&h, &row, now, Some(progress), None)
         .ok()
         .map(Box::new);
     if let Some(v) = &data

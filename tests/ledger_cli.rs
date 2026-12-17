@@ -886,6 +886,13 @@ fn codex_replays_and_interrupts_are_private_and_idempotent() {
     assert!(a["remaining"].is_null());
     let resources = c.json(&["trace", &id, "--now"], 4);
     assert_eq!(resources["current"]["logical_bytes"], 8);
+    let ranked = c.json(&["trace", &id, "--now", "--top", "5"], 4);
+    assert_eq!(ranked["current"], resources["current"]);
+    assert_eq!(ranked["current"]["breakdown"]["temp"]["other_bytes"], 5);
+    assert_eq!(ranked["current"]["breakdown"]["work"]["other_bytes"], 3);
+    assert_eq!(ranked["file_ranking"]["files"].as_array().unwrap().len(), 2);
+    assert!(ranked["trace"].is_null() && ranked["directory_delta"].is_null());
+    assert!(resources.get("file_ranking").is_none());
     assert!(resources["trace"].is_null() && resources["remaining_at_grace"].is_null());
     assert!(resources["logical_delta_bytes"].is_null());
     assert!(

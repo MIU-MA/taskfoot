@@ -188,19 +188,32 @@ pub struct OtherFile {
     pub modified_at: Option<String>,
 }
 
+/// Only returned to the caller of a same-pass, opt-in remeasurement.
+/// These names are never part of a stored trace or a manual inventory.
+#[derive(Debug, Serialize)]
+pub struct RankedFile {
+    pub path: String,
+    pub kind: &'static str,
+    pub logical_bytes: u64,
+    pub allocated_bytes: u64,
+    pub modified_at: Option<String>,
+}
+
 // Keep only the largest N relative names, never one name per file. Use
 // lexical tie-breaking so interleaved scans give identical ordered results.
+type Rank = (u64, u64);
+type Candidate = (Reverse<Rank>, String, [u8; 16]);
 #[derive(Default)]
-pub(super) struct Candidates(BinaryHeap<(Reverse<u64>, String, [u8; 16])>);
+pub(super) struct Candidates(BinaryHeap<Candidate>);
 impl Candidates {
-    pub fn consider(&mut self, limit: usize, bytes: u64, key: [u8; 16], parent: &str, name: &str) {
-        if limit == 0 || bytes == 0 {
+    pub fn consider(&mut self, limit: usize, rank: Rank, key: [u8; 16], parent: &str, name: &str) {
+        if limit == 0 || rank == (0, 0) {
             return;
         }
-        if self.0.len() == limit && self.0.peek().is_some_and(|(Reverse(n), ..)| bytes < *n) {
+        if self.0.len() == limit && self.0.peek().is_some_and(|(Reverse(n), ..)| rank < *n) {
             return;
         }
-        let item = (Reverse(bytes), rules::join(parent, name), key);
+        let item = (Reverse(rank), rules::join(parent, name), key);
         if self.0.len() < limit {
             self.0.push(item);
         } else if let Some(mut last) = self.0.peek_mut()
@@ -209,6 +222,30 @@ impl Candidates {
             *last = item;
         }
     }
+    pub fn ranked(self, index: &Index) -> Vec<RankedFile> {
+        self.0
+            .into_sorted_vec()
+            .into_iter()
+            .filter_map(|(_, path, id)| {
+                let file = index.files.get(&id)?;
+                // Recheck the final classification after identity deduplication.
+                let kind = match index.classes.groups[file.group as usize] {
+                    Group::Dependency(_) => "dependency",
+                    Group::Archive(_) => "archive",
+                    Group::Other => "other",
+                    Group::Protected(..) => return None,
+                };
+                Some(RankedFile {
+                    path,
+                    kind,
+                    logical_bytes: file.bytes,
+                    allocated_bytes: u64::try_from(file.allocation).ok()?,
+                    modified_at: super::timestamp(file.modified),
+                })
+            })
+            .collect()
+    }
+
     pub fn collect(self, index: &Index) -> Vec<OtherFile> {
         self.0
             .into_sorted_vec()

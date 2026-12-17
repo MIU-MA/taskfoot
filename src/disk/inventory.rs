@@ -66,7 +66,7 @@ impl Location {
         self.logical_bytes > 0
             || matches!(
                 selection,
-                super::Selection::Layout | super::Selection::Run(_)
+                super::Selection::Layout | super::Selection::Run(..)
             )
             || selection.allocated()
                 && (self.allocation.known_bytes > 0 || self.allocation.unknown_files > 0)

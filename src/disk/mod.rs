@@ -9,7 +9,7 @@ pub(crate) mod settings;
 use crate::contracts::*;
 pub use inventory::{Allocation, Inventory, ReviewGroup, ScanStats, SpaceRow};
 use ntfs::{Entry as Item, Node};
-pub use profile::{Breakdown, Hint, OtherFile};
+pub use profile::{Breakdown, Hint, OtherFile, RankedFile};
 use rules::Group;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
@@ -186,10 +186,22 @@ pub(crate) fn run_storage(
     expected: [DirectoryId; 3],
     budget: Budget,
     progress: Option<&Progress>,
-) -> io::Result<Inventory> {
+    file_limit: usize,
+) -> io::Result<(Inventory, Vec<RankedFile>)> {
+    if file_limit > 128 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let started = Instant::now();
-    let (scan, coverage) = walk(root, budget, 1, Some(2), Selection::Run(expected), progress)?;
-    Ok(Inventory::new(scan, coverage, budget, started))
+    let (scan, mut coverage) = walk(
+        root,
+        budget,
+        1,
+        Some(2),
+        Selection::Run(expected, file_limit),
+        progress,
+    )?;
+    let ranked = std::mem::take(&mut coverage.ranked);
+    Ok((Inventory::new(scan, coverage, budget, started), ranked))
 }
 #[derive(Clone, Copy)]
 enum Selection<'a> {
@@ -198,7 +210,7 @@ enum Selection<'a> {
     Interactive,
     Track(&'a [(DirectoryId, &'a str)], bool),
     Layout,
-    Run([DirectoryId; 3]),
+    Run([DirectoryId; 3], usize),
 }
 impl Selection<'_> {
     fn allocated(self) -> bool {
@@ -274,6 +286,7 @@ struct Coverage {
     space: Vec<SpaceRow>,
     other_types: Vec<Breakdown>,
     other_files: Vec<OtherFile>,
+    ranked: Vec<RankedFile>,
     totals: Notes,
     branches: HashMap<String, Notes>,
     root_dependency: bool,
@@ -385,7 +398,8 @@ impl Classes {
 
 struct Scan<'a> {
     progress: Option<&'a Progress>,
-    sampling: bool,
+    // None for manual scans. Zero keeps the default sampler name-free.
+    run_file_limit: Option<usize>,
     start: Instant,
     budget: Budget,
     remaining: AtomicUsize,
@@ -437,7 +451,10 @@ fn walk(
     }
     let state = Scan {
         progress,
-        sampling: matches!(selection, Selection::Run(_)),
+        run_file_limit: match selection {
+            Selection::Run(_, limit) => Some(limit),
+            _ => None,
+        },
         start: Instant::now(),
         budget,
         remaining: AtomicUsize::new(budget.max_entries),
@@ -452,13 +469,13 @@ fn walk(
     let group = Group::root(&root.path);
     let root_dependency = matches!(group, Group::Dependency(_));
     let root_id = root.node.id;
-    if let Selection::Run([home, ..]) = selection
+    if let Selection::Run([home, ..], _) = selection
         && home != root_id
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut frame = state.frame(root.node, ".".to_owned(), group, &mut totals);
-    if let Selection::Run([_, tmp, work]) = selection {
+    if let Selection::Run([_, tmp, work], _) = selection {
         let entries: Vec<_> = frame
             .entries
             .filter(|e| matches!(e.name.as_str(), "tmp" | "work"))
@@ -554,7 +571,7 @@ fn walk(
         return Err(io::ErrorKind::Interrupted.into());
     }
     check_change(&frame.dir, &mut totals);
-    if let Selection::Run([_, tmp, work]) = selection {
+    if let Selection::Run([_, tmp, work], _) = selection {
         // All sample opens are parent-relative, file-ID checked and no-follow.
         // Names below the registered home were shared for deletion. Refuse
         // the entire result if either binding changed during collection.
@@ -583,6 +600,7 @@ fn walk(
         space: Vec::new(),
         other_types: Vec::new(),
         other_files: Vec::new(),
+        ranked: Vec::new(),
         totals,
         branches,
         root_dependency,
@@ -757,7 +775,7 @@ impl Scan<'_> {
             notes.limit("entry_limit");
             return None;
         }
-        let node = if self.sampling {
+        let node = if self.run_file_limit.is_some() {
             frame.dir.checked_child(entry, ntfs::Access::Sample)
         } else {
             frame.dir.child(entry)
@@ -829,10 +847,17 @@ impl Scan<'_> {
             let tag = if links > 1 {
                 classes.intern(Group::protected(parent, "shared_file"))
             } else {
-                if let Some(top) = self.space_top
+                if let Some(limit) = self.run_file_limit {
+                    if limit > 0
+                        && !matches!(group, Group::Protected(..))
+                        && let Ok(allocated) = u64::try_from(allocation)
+                    {
+                        candidates.consider(limit, (allocated, bytes), key, parent, name);
+                    }
+                } else if let Some(top) = self.space_top
                     && matches!(group, Group::Other)
                 {
-                    candidates.consider(top.min(128), bytes, key, parent, name);
+                    candidates.consider(top.min(128), (bytes, 0), key, parent, name);
                 }
                 classes.intern(group)
             };
@@ -884,7 +909,14 @@ impl Scan<'_> {
         result.warnings = notes.warnings.iter().map(|w| w.to_string()).collect();
         result.skipped_entries = notes.skips.values().sum();
         let mut index = self.files.into_inner().expect("identity table poisoned");
-        coverage.other_files = std::mem::take(&mut index.candidates).collect(&index);
+        let candidates = std::mem::take(&mut index.candidates);
+        if self.run_file_limit.is_some() {
+            if result.complete {
+                coverage.ranked = candidates.ranked(&index);
+            }
+        } else {
+            coverage.other_files = candidates.collect(&index);
+        }
         let Index {
             files,
             classes:
