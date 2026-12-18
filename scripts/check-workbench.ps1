@@ -2,9 +2,10 @@
 # All input is synthetic. Screenshots and receipts remain under target for inspection.
 [CmdletBinding()]
 param(
-    [ValidateSet('all','live','disk','history','vault','cart','perf')]
+    [ValidateSet('all','live','disk','history','vault','cart','perf','tray')]
     [string]$Suite = 'all',
-    [switch]$Release
+    [switch]$Release,
+    [switch]$KeepSamples
 )
 $ErrorActionPreference = 'Stop'
 $root = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
@@ -33,7 +34,7 @@ function New-TaskFootSpaceFixture([string]$Dir,[bool]$Cart) {
     $files = @('build/cache/a.bundle:3190','build/maps/a.map:930','node_modules/pkg/module.js:2620',
         'artifacts/data.tar.gz:2050','preview/render.tmp:1180','outputs/review.png:948',
         'src/index.rs:398','logs/output.log:293','build.log:145','test.db:120','scratch.tmp:50')
-    if ($Cart) { $files += @('locked.tmp:70','main.py:3','__pycache__/main.cpython-313.pyc:30') }
+    if ($Cart) { $files += @('locked.tmp:70','000007.log:6','state/CURRENT:2','state/MANIFEST-000004:3','state/session.log:7','main.py:3','__pycache__/main.cpython-313.pyc:30') }
     foreach ($entry in $files) {
         $name,$n = $entry.Split(':')
         $path = Join-Path $Dir $name
@@ -46,6 +47,41 @@ function New-TaskFootSpaceFixture([string]$Dir,[bool]$Cart) {
             $stream.Position = $stream.Length - 1
             $stream.WriteByte(1)
         } finally { $stream.Dispose() }
+        Get-Item -LiteralPath $path -Force | Select-Object FullName,Length,CreationTimeUtc,LastWriteTimeUtc,Attributes
+    }
+}
+function Remove-TaskFootSpaceFixture([string]$Dir,[object[]]$Files) {
+    # Only the 11 or 18 inputs just created by this invocation. Leave any
+    # changed input or unknown extra file alone. No recursive deletion.
+    $prefix = [IO.Path]::GetFullPath($Dir).TrimEnd('\') + '\'
+    $parents = @{}
+    foreach ($file in $Files) {
+        if (!$file.FullName.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)) { throw 'Unexpected sample location' }
+        Assert-TaskFootTestPath $file.FullName
+        $item = Get-Item -LiteralPath $file.FullName -Force
+        if ($item.PSIsContainer -or $item.Length -ne $file.Length -or $item.Attributes -ne $file.Attributes -or
+            $item.CreationTimeUtc -ne $file.CreationTimeUtc -or $item.LastWriteTimeUtc -ne $file.LastWriteTimeUtc) {
+            throw 'Test sample changed. Preserving it for inspection.'
+        }
+        $parent = $item.Directory
+        while ($parent -and $parent.FullName.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)) {
+            $parents[$parent.FullName] = $true
+            $parent = $parent.Parent
+        }
+    }
+    foreach ($file in $Files) {
+        Assert-TaskFootTestPath $file.FullName
+        Remove-Item -LiteralPath $file.FullName
+    }
+    foreach ($p in ($parents.Keys | Sort-Object Length -Descending)) {
+        Assert-TaskFootTestPath $p
+        [IO.Directory]::Delete($p,$false)
+    }
+    Assert-TaskFootTestPath $Dir
+    if (!(Get-ChildItem -LiteralPath $Dir -Force | Select-Object -First 1)) {
+        [IO.Directory]::Delete($Dir,$false)
+    } else {
+        Write-Warning "Extra test data left untouched in $Dir"
     }
 }
 function Invoke-TaskFootVisualTest([string]$Case) {
@@ -63,9 +99,10 @@ function Invoke-TaskFootVisualTest([string]$Case) {
         # A Git checkout must not be eligible. Create a separate unique sandbox
         # for this test only. Never pass the system temporary root to a scan.
         $temp = New-TaskFootTestDirectory ([IO.Path]::GetTempPath().TrimEnd('\')) ('taskfoot-cart-' + $name)
-        Write-Host "Selection sample retained for inspection: $temp"
+        Write-Host "Selection sample: $temp"
     }
-    if ($Case -in @('history','disk','cart')) { New-TaskFootSpaceFixture $temp ($Case -eq 'cart') }
+    $inputs = @()
+    if ($Case -in @('history','disk','cart')) { $inputs = @(New-TaskFootSpaceFixture $temp ($Case -eq 'cart')) }
     try {
         if ($Case -eq 'cart') {
             $lock = [IO.File]::Open((Join-Path $temp 'locked.tmp'),[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
@@ -73,6 +110,7 @@ function Invoke-TaskFootVisualTest([string]$Case) {
         $info = [Diagnostics.ProcessStartInfo]::new()
         $info.FileName = $gui
         $info.Arguments = "--check-ui $Case"
+        if ($KeepSamples) { $info.Arguments += ' --keep' }
         $info.WorkingDirectory = $cwd
         $info.UseShellExecute = $false
         $info.CreateNoWindow = $true
@@ -86,17 +124,20 @@ function Invoke-TaskFootVisualTest([string]$Case) {
         $info.EnvironmentVariables['TEMP'] = $temp
         $info.EnvironmentVariables['TMP'] = $temp
         $job = [Diagnostics.Process]::Start($info)
-        if (!$job.WaitForExit(85000)) {
+        if (!$job.WaitForExit(95000)) {
             $null = $job.CloseMainWindow()
             throw 'The test window did not finish.'
         }
-        if ($job.ExitCode -ne 0) { throw "Exit $($job.ExitCode). Rebuild the test binary with workbench-check." }
         $result = Join-Path $cwd 'check.json'
+        if ($job.ExitCode -ne 0 -and ![IO.File]::Exists($result)) {
+            throw "Exit $($job.ExitCode). Rebuild the test binary with workbench-check."
+        }
         Assert-TaskFootTestPath $result
         $report = Get-Content -LiteralPath $result -Encoding UTF8 -Raw | ConvertFrom-Json
         if ($report.failure -or $report.errors.Count -or !$report.checks.Count) {
             throw ($report | ConvertTo-Json -Depth 6)
         }
+        if ($job.ExitCode -ne 0) { throw "Exit $($job.ExitCode). Check the test WebView profile." }
         if ($Case -eq 'cart') {
             foreach ($item in @('scratch.tmp','logs\output.log','build.log','test.db','locked.tmp')) {
                 Assert-TaskFootTestPath (Join-Path $temp $item)
@@ -108,10 +149,11 @@ function Invoke-TaskFootVisualTest([string]$Case) {
         if ($lock) { $lock.Dispose() }
         if ($job) { $job.Dispose() }
     }
+    if (!$KeepSamples -and $inputs.Count) { Remove-TaskFootSpaceFixture $temp $inputs }
 }
 
 Assert-TaskFootTestPath $gui
 Assert-TaskFootTestPath $probe
-$cases = if ($Suite -eq 'all') { @('history','vault','cart','perf') } else { @($Suite) }
+$cases = if ($Suite -eq 'all') { @('history','vault','cart','perf','tray') } else { @($Suite) }
 foreach ($case in $cases) { Invoke-TaskFootVisualTest $case }
-Write-Host 'Results kept in the unique test folders printed above. This check never commits a move to the system Recycle Bin.'
+Write-Host 'Screenshots and receipts kept in the test folders printed above. This check never commits a move to the system Recycle Bin.'

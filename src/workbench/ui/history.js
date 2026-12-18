@@ -1,15 +1,27 @@
 'use strict';
 const historyPage={
-  list:[],filter:'all',query:'',run:null,details:null,member:null,memory:'private',disk:'allocated_bytes',
-  token:0,timer:null,observer:null,measuring:null,workspace:null,bill:false,focus:false,report:null
+  mode:'detail',list:[],filter:'all',query:'',run:null,details:null,member:null,memory:'private',disk:'allocated_bytes',
+  token:0,timer:null,observer:null,measuring:null,workspace:null,bill:false,refreshing:false,report:null,wasLive:false
 };
 const outcomes={succeeded:'正常结束',failed:'执行失败',stopped:'已停止',interrupted:'已中断',running:'追踪中',unfinished:'未结算'};
 const sources={command:'命令',orca:'Orca',codex:'Codex'};
 const trends={growing:'持续增长',rising_floor:'低位逐次抬升',slow_rise:'缓慢增长',high_plateau:'增长后趋稳',declined:'已经回落',stable:'相对稳定',variable:'有波动',insufficient:'样本较少'};
 const activeRow = r=>ui.running.has(r.run_id)||r.resources?.provisional||r.outcome==='running';
+// The two-second snapshot is permanent evidence, including its safety holds.
+// For the visible status, prefer the end of the trace. A missing last count
+// cannot turn the earlier count into a live process list.
+function processStatus(r){
+  const count=r.resources?r.resources.last_process_count:r.remaining;
+  if(count>0)return r.resources?'末次仍运行':'初查有留存';
+  if(r.remaining>0)return count===0?'后来已退出':'末次未知';
+  return '';
+}
 function warningRow(r){
   const a=r.resources;
-  return !activeRow(r)&&(r.outcome!=='succeeded'||r.remaining>0||a?.growing_at_end>0||a?.slow_rise_at_end>0||a?.rising_floor_at_end>0||a?.growth_before_exit||r.temp?.complete===false);
+  const observed=a?a.last_process_count:r.remaining;
+  return !activeRow(r)&&(r.outcome!=='succeeded'||observed>0||observed==null&&r.remaining>0||
+    a?.growing_at_end>0||a?.slow_rise_at_end>0||a?.rising_floor_at_end>0||a?.growth_before_exit||
+    a?.complete===false||r.temp?.complete===false||r.work?.complete===false);
 }
 function statusRow(r){
   if(activeRow(r))return '追踪中';
@@ -17,7 +29,11 @@ function statusRow(r){
   if(a?.slow_rise_at_end)return '内存慢涨';
   if(a?.growing_at_end||a?.rising_floor_at_end)return '内存增长';
   if(a?.growth_before_exit)return '曾有增长';
-  if(r.remaining>0)return '有进程留存';
+  if(r.outcome!=='succeeded')return outcomes[r.outcome]||'未知';
+  if(r.temp?.complete===false||r.work?.complete===false)return '扫描不完整';
+  if(a?.complete===false&&a.last_process_count!=null)return '采样不完整';
+  if(processStatus(r))return processStatus(r);
+  if(a?.complete===false)return '采样不完整';
   return outcomes[r.outcome]||'未知';
 }
 const shortSource=row=>sources[row.source]||'任务';
@@ -35,12 +51,12 @@ function receiptList(){
   const list=filters();
   const node=$('#records');
   const scroll=node.scrollTop;
-  node.innerHTML=list.map(r=>`<button class="receipt" data-do="receipt" data-id="${esc(r.run_id)}" aria-current="${h.run===r.run_id}">
+  const html=list.map(r=>`<button class="receipt" data-do="receipt" data-id="${esc(r.run_id)}" aria-current="${h.run===r.run_id}">
      <span class="split"><b class="ellipsis" title="${esc(r.label)}">${esc(r.label)}</b><small>${shortSource(r)}</small></span>
      <span class="split"><span class="${warningRow(r)?'warning':activeRow(r)?'positive':'muted'}">${esc(statusRow(r))}</span>
      <span title="${esc(r.started_at)}">${dateText(r.started_at)}</span></span></button>`).join('')||
      `<p class="muted mini no-record">${h.filter==='abnormal'?'没有匹配的异常任务':'没有匹配的任务'}</p>`;
-  node.scrollTop=scroll;
+  if(node.contents!==html){node.innerHTML=html;node.contents=html;node.scrollTop=scroll}
   const f=h.report;
   $('#history-foot').textContent=`${list.length}${f?.found>list.length?' / '+num(f.found):''} 条${f?.invalid?' · '+f.invalid+' 条无法读取':''}`;
 }
@@ -53,7 +69,7 @@ function renderNav(){
 function chooseFirst(){
   const list=filters(),h=historyPage;
   if(list.length===0){
-    clearTimeout(h.timer); h.token++;h.run=null;h.details=null;
+    clearTimeout(h.timer);cancelMeasure();h.observer?.disconnect();h.token++;h.run=null;h.details=null;
     $('#receipt-body').innerHTML=empty('search','没有匹配的任务','切换筛选条件，或追踪一个新命令。',action('allBills','查看全部'));
     receiptList();return;
   }
@@ -84,6 +100,29 @@ async function reloadHistory(options={}){
     if(epoch===ui.epoch)$('#body').innerHTML=empty('alert','任务历史无法读取',err.message,action('refreshHistory','重试','refresh'));
   }
 }
+async function refreshBook(){
+  const h=historyPage, epoch=ui.epoch;
+  if(h.refreshing||h.measuring||ui.page!=='history')return;
+  if(!$('#records')){openPage('history',{run:h.run,bill:h.bill});return}
+  h.refreshing=true;
+  try{
+    const report=await request('history',{seen:h.report?.revision});
+    if(epoch!==ui.epoch)return;
+    if(report){
+      h.report=report;h.list=report.rows;
+      if(!h.run){
+        chooseFirst();
+        return;
+      }
+      receiptList();
+    }
+    if(h.run&&!h.measuring)await fetchDetails(h.run,false,true);
+  }catch(e){
+    if(epoch===ui.epoch)fail(e);
+  }finally{
+    if(epoch===ui.epoch)h.refreshing=false;
+  }
+}
 function cancelMeasure(){
   const h=historyPage;
   if(h.measuring)request('cancel',h.measuring.id).catch(()=>{});
@@ -92,7 +131,7 @@ function cancelMeasure(){
 function schedule(id){
   const h=historyPage;
   clearTimeout(h.timer);
-  if(ui.page==='history'&&!ui.suspended&&!document.hidden&&h.run===id)
+  if(ui.page==='history'&&!ui.compact&&!ui.suspended&&!document.hidden&&h.run===id)
     h.timer=setTimeout(()=>fetchDetails(id,false,true),1700);
 }
 async function fetchDetails(id,now=false,refresh=false){
@@ -100,7 +139,11 @@ async function fetchDetails(id,now=false,refresh=false){
   if(ui.page!=='history'||h.run!==id||!$('#receipt-body'))return;
   const token=++h.token;
   clearTimeout(h.timer);
-  const requestTrace=request('trace',{run:id,now});
+  // F5 must keep the requested ID, even if it has fallen out of the recent
+  // window. Fetch it directly and pin its row only after a successful read.
+  const canReuse=refresh&&!now&&h.details&&h.wasLive===ui.running.has(id)&&
+    h.list.some(r=>r.run_id===id)&&$('#receipt-body .bill-title');
+  const requestTrace=request('trace',{run:id,now,seen:canReuse?h.details.revision:null});
   if(now){
     h.measuring=requestTrace;
     if($('#measure-action'))$('#measure-action').innerHTML=action('cancelMeasure','停止复测','close','tight');
@@ -108,7 +151,12 @@ async function fetchDetails(id,now=false,refresh=false){
   try{
     const details=await requestTrace;
     if(token!==h.token||ui.page!=='history')return;
+    if(!details){
+      if(activeRow(h.details.row)||h.details.resources?.collecting)schedule(id);
+      return;
+    }
     const row=details.row;
+    h.wasLive=ui.running.has(id);
     h.details=details;
     const index=h.list.findIndex(r=>r.run_id===id);
     if(index<0)h.list.unshift(row);else h.list[index]=row;
@@ -122,7 +170,10 @@ async function fetchDetails(id,now=false,refresh=false){
     if(token!==h.token||ui.page!=='history')return;
     const running=ui.running.has(id);
     if(now&&h.details){fail(err);renderDetails(true)}
-    else $('#receipt-body').innerHTML=running?loading('正在登记任务…'):empty('alert','还没有完整账单',err.message,action('reloadOne','重新读取','refresh'));
+    else{
+      h.observer?.disconnect();h.details=null;h.plan=[];
+      $('#receipt-body').innerHTML=running?loading('正在登记任务…'):empty('alert','还没有完整账单',err.message,action('reloadOne','重新读取','refresh'));
+    }
     if(running)schedule(id);
   }finally{
     if(h.measuring===requestTrace)h.measuring=null;
@@ -151,11 +202,12 @@ function renderDetails(refresh=false){
   const tmp=last?.disk?.temp_bytes??(r.temp?.complete?r.temp.logical_bytes:null);
   const workingSet=h.memory==='working'&&boot.platform==='windows'&&points.length>0;
   const peak=workingSet?summary?.max_sampled_working_set_sum_bytes:summary?.max_sampled_private_bytes??summary?.max_rss??r.peak_commit_bytes;
-  const remaining=summary?.last_process_count??r.remaining;
-  const label=running?'追踪中':outcomes[r.outcome]||'状态未知';
+  const remaining=summary?summary.last_process_count:r.remaining;
+  const label=running?'追踪中':r.outcome==='succeeded'?statusRow(r):outcomes[r.outcome]||'状态未知';
   const marks=signals.filter(s=>['growing','slow_rise','rising_floor'].includes(s.trend));
-  const mainSignal=selected==null?(marks.find(s=>s.present_at_end)||marks[0]):signals.find(s=>s.instance===selected);
-  const issue=marks.length>0;
+  const mainSignal=selected==null?(marks.find(s=>s.present_at_end)||marks[0]||
+    signals.find(s=>s.trend==='high_plateau')||signals.find(s=>s.trend==='declined')):signals.find(s=>s.instance===selected);
+  const issue=marks.includes(mainSignal);
   const pane=$('#receipt-body');
   const was=pane.scrollTop, pills=$('#pids')?.scrollLeft||0;
   const reason=[...new Set([...(d.holds||[]),...(d.notes||[])])].filter(Boolean);
@@ -163,11 +215,13 @@ function renderDetails(refresh=false){
   const stats=[
     [boot.platform!=='windows'?'根进程驻留峰值':workingSet?'采样工作集峰值':summary?.max_sampled_private_bytes!=null?'采样私有内存峰值':'峰值提交内存',size(peak),'memory'],
     [r.source==='command'?(last?.disk?.temp_bytes!=null?'末次临时文件':'结算临时文件'):'会话临时文件',size(tmp),'disk'],
-    [summary?.last_process_count!=null?'末次运行进程':'退出后运行进程',remaining==null?'未知':remaining===0?'未见留存':`${remaining} 个`,'layers']
+    [summary?'末次运行进程':'退出后初查',remaining==null?'未知':remaining===0?'未见留存':`${remaining} 个`,'layers']
   ];
   const summaryText=running?'正在跟踪内存和目录变化':mainSignal?`${mainSignal.name||'进程'} ${mainSignal.pid} · ${noteSignal(mainSignal)}`:
     r.source!=='command'?'只记录会话目录，无法把增长归给单次操作。':
-    remaining>0?'结束后仍有进程运行，先确认是否需要保留。':
+    remaining>0?'当时仍有进程运行，先确认是否需要保留。':
+    r.remaining>0&&remaining===0?'初查时还有进程运行，末次采样时已全部退出。':
+    r.remaining>0&&remaining==null?'初查时还有进程运行，末次采样无法确认状态。':
     r.outcome==='unfinished'?'没有结束记录，请检查程序路径、权限或中断情况。':
     !points.length?'这条记录没有采样曲线。启动追踪后可查看变化。':
     Number.isFinite(summary?.observed_logical_delta_bytes)?`观察期间专用目录${summary.observed_logical_delta_bytes===0?'大小未变':'变化 '+diff(summary.observed_logical_delta_bytes)}`:'部分读数缺失，变化无法比较。';
@@ -197,7 +251,13 @@ function renderDetails(refresh=false){
   if(refresh){pane.scrollTop=was;$('#pids')?.scrollTo(pills,0)}
   h.observer?.disconnect();
   if(points.length){
-    const paint=()=>plotTrace(t,h.member,h.disk,workingSet);
+    const node=$('#plot');
+    let width;
+    const paint=()=>{
+      if(!node.isConnected||width===node.clientWidth)return;
+      width=node.clientWidth;
+      plotTrace(t,h.member,h.disk,workingSet);
+    };
     h.observer=new ResizeObserver(paint);
     h.observer.observe($('#plot'));
     paint();
@@ -249,17 +309,19 @@ function receiptEvidence(d,notes,expanded){
 views.history={
   enter(options={}){
     const h=historyPage;
-    if(options?.run){h.filter='all';h.query=''}
-    heading('任务账单','',btn('refreshHistory','刷新账单','refresh','plain')+launchBtn());
+    h.mode=options.mode|| (options.run?'detail':h.mode);
+    if(options?.run&&!options.keep){h.filter='all';h.query='';activity.day=null}
+    heading('任务账单',tabs('historyMode',{detail:'明细',activity:'时间轴'},h.mode),btn('refreshHistory','刷新账单','refresh','plain')+launchBtn());
     $('#body').innerHTML=loading('正在读取本地账单…');
-    reloadHistory(options);
+    if(h.mode==='activity')loadActivity();else reloadHistory(options);
   },
   leave(){
     const h=historyPage;
-    h.token++;clearTimeout(h.timer);cancelMeasure();h.observer?.disconnect();h.details=null;
+    h.token++;h.refreshing=false;clearTimeout(h.timer);cancelMeasure();h.observer?.disconnect();h.details=null;
   },
   finished({run}){
-    if(historyPage.run===run)fetchDetails(run,false,true);
+    if(historyPage.mode==='activity')loadActivity(true);
+    else if(historyPage.run===run)fetchDetails(run,false,true);
     else toast('有任务结束，刷新可查看最新账单');
   },
   resume(){
@@ -281,20 +343,20 @@ async function showPlan(){
       return `<div class="plan-entry"><div class="split"><span class="selectable">${esc(item.path)}</span>${control}</div>
         <small>${size(item.bytes)} · ${item.state==='eligible'?'通过检查':item.state==='isolated'?'已隔离':esc(item.note)}</small></div>`;
     }).join('')||'<p class="mini muted">当前没有符合隔离条件的缓存。</p>';
-    if(id===h.run)h.plan=entries;
+    if(id===h.run&&box===$('#plan'))h.plan=entries;
   }catch(err){box.innerHTML=`<p class="notice">${esc(err.message)}</p>`}
   box.scrollIntoView({block:'nearest'});
 }
 Object.assign(actions,{
   receipt(id,target,e,bill=false){
     const h=historyPage;
-    cancelMeasure();
+    cancelMeasure();h.observer?.disconnect();
     h.run=id;h.workspace=null;h.member=null;h.details=null;h.bill=bill;h.plan=[];
     $('#receipt-body').scrollTop=0;
     $('#receipt-body').innerHTML=loading('正在读取任务…');
     receiptList();fetchDetails(id);
   },
-  refreshHistory(){openPage('history',{run:historyPage.run,bill:historyPage.bill})},
+  refreshHistory(){return historyPage.mode==='activity'?loadActivity(true):refreshBook()},
   reloadOne(){fetchDetails(historyPage.run)},
   allBills(){historyPage.query='';actions.billFilter('all')},
   billFilter(id){historyPage.filter=id;renderNav();chooseFirst()},

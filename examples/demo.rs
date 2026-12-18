@@ -173,7 +173,7 @@ fn main() -> io::Result<()> {
         }
         Some("large") => return child(true),
         Some("small") => return child(false),
-        None | Some("scan" | "review" | "--trace") => (),
+        None | Some("scan" | "review" | "--trace" | "--timeline") => (),
         _ => return Err(io::ErrorKind::InvalidInput.into()),
     }
     let me = env::current_exe()?;
@@ -182,12 +182,37 @@ fn main() -> io::Result<()> {
         bin = me.parent().unwrap().with_file_name("taskfoot.exe");
     }
     assert!(bin.is_file(), "请先构建或将 taskfoot.exe 放在 demo.exe 旁");
+    if mode.as_deref() == Some("--timeline") {
+        let gui = bin.with_file_name("taskfoot-gui.exe");
+        let long = env::args_os()
+            .skip(2)
+            .eq([std::ffi::OsString::from("--long")]);
+        if !long && env::args_os().count() != 2 {
+            return Err(io::Error::other("用法为 --timeline [--long]"));
+        }
+        return trace_fixture::timeline(&gui, long, |root, project| {
+            println!("点任务查看曲线，或用“异常”筛选。关闭窗口后核对并移除本轮合成样本。");
+            let temp = browser_data::temporary(root);
+            let status = trace_fixture::command(&gui, root, project)
+                .env("TEMP", &temp)
+                .env("TMP", &temp)
+                .arg("--timeline")
+                .status()?;
+            if !status.success() {
+                return Err(io::Error::other("演示界面未正常结束"));
+            }
+            Ok(())
+        });
+    }
     if mode.as_deref() == Some("--trace") {
         let gui = bin.with_file_name("taskfoot-gui.exe");
         println!("合成演示约 12 秒。子进程自行退出后，请观察内存和目录留存。");
         println!("可切换指标并复测磁盘。关闭演示窗口后只移除本轮合成样本。");
         return trace_fixture::run(&gui, |root, project, id, _| {
+            let temp = browser_data::temporary(root);
             let status = trace_fixture::command(&gui, root, project)
+                .env("TEMP", &temp)
+                .env("TMP", &temp)
                 .args(["--trace", &id.to_string()])
                 .status()?;
             if !status.success() {

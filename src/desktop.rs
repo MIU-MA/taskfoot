@@ -4,6 +4,51 @@ use crate::{contracts::Comparison, disk::SpaceRow, locations, report, store};
 use std::io;
 use uuid::Uuid;
 
+// Local-only compact series, fetched only for the activity view. Times share a
+// task-local origin. null samples and gaps are preserved for discontinuities.
+#[derive(serde::Serialize)]
+struct Reading(u64, Option<u64>, Option<u64>, bool);
+
+pub fn activity(limit: usize) -> io::Result<serde_json::Value> {
+    let mut series = std::collections::BTreeMap::new();
+    let mut patterns = std::collections::BTreeMap::new();
+    let book = crate::timeline::recent_with(limit, |history| {
+        let t = crate::trace::preview_trace(history)?;
+        let summary = t.summary();
+        // A sampled total can drop just because one process exited. Use
+        // the existing per-instance analysis, with no names or PIDs.
+        let mut labels = Vec::new();
+        for s in &summary.signals {
+            if s.trend != Trend::Insufficient && !labels.contains(&s.trend) {
+                labels.push(s.trend);
+            }
+        }
+        patterns.insert(t.run_id, labels);
+        let readings: Vec<_> = t
+            .points
+            .iter()
+            .map(|p| {
+                Reading(
+                    if p.after_exit {
+                        t.root_elapsed_ms.saturating_add(p.offset_ms)
+                    } else {
+                        p.offset_ms
+                    },
+                    p.memory.as_ref().and_then(|m| m.private_bytes),
+                    p.disk.logical_bytes,
+                    p.gap_before,
+                )
+            })
+            .collect();
+        series.insert(t.run_id, readings);
+        crate::trace::synopsis(&t, &summary)
+    })?;
+    let mut value = serde_json::to_value(book)?;
+    value["series"] = serde_json::to_value(series)?;
+    value["patterns"] = serde_json::to_value(patterns)?;
+    Ok(value)
+}
+
 /// Local-only evidence, requested for a single row. Never add absolute paths or
 /// the process list to the serializable timeline.
 pub struct Historical {

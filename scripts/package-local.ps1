@@ -35,7 +35,8 @@ foreach ($file in 'taskfoot.exe','taskfoot-gui.exe','examples\demo.exe','example
     Copy-TaskFootPackageFile "$release\$file" ([IO.Path]::GetFileName($file))
 }
 $docs = @("v$version.md", 'v0.344.md', 'v0.343.md', 'v0.342.md', 'v0.341.md', 'v0.340.md',
-    'workbench-history.png','workbench-disk.png','workbench-overview.png','workbench-sun.png')
+    'workbench-history.png','workbench-disk.png','workbench-overview.png','workbench-sun.png',
+    'workbench-timeline.png','workbench-compact.png','workbench-search.png','workbench-live.png')
 foreach ($doc in $docs | Select-Object -Unique) {
     Copy-TaskFootPackageFile "$root\docs\$doc" "docs/$doc"
 }

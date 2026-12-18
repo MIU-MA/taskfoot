@@ -5,6 +5,10 @@ fn switches_resolve_to_the_expected_page_only() {
     assert_eq!(parse(&[]).unwrap()["page"], "live");
     assert_eq!(parse(&["--scan"]).unwrap()["page"], "disk");
     assert_eq!(parse(&["--dark", "--history"]).unwrap()["theme"], "dark");
+    let timeline = parse(&["--light", "--timeline"]).unwrap();
+    assert_eq!(timeline["page"], "history");
+    assert_eq!(timeline["mode"], "activity");
+    assert!(parse(&["--timeline", "extra"]).is_none());
     let id = uuid::Uuid::new_v4().to_string();
     for flag in ["--bill", "--trace"] {
         let state = parse(&["--light", flag, &id]).unwrap();

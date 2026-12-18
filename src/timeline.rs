@@ -126,6 +126,13 @@ pub(crate) fn row(h: &store::History) -> io::Result<Row> {
 }
 
 pub fn recent(limit: usize) -> io::Result<Timeline> {
+    recent_with(limit, crate::trace::preview)
+}
+
+pub(crate) fn recent_with(
+    limit: usize,
+    mut preview: impl FnMut(&store::History) -> Option<crate::trace::Preview>,
+) -> io::Result<Timeline> {
     let ids = store::list_ids()?;
     let mut data = Timeline {
         schema_version: 1,
@@ -157,7 +164,7 @@ pub fn recent(limit: usize) -> io::Result<Timeline> {
             && let Ok(mut r) = row(&h)
         {
             if r.source == Source::Command {
-                r.resources = crate::trace::preview(&h)
+                r.resources = preview(&h)
             }
             data.rows.push(r)
         } else {

@@ -16,14 +16,22 @@ setTheme(boot.theme);
 
 window.taskfootEvent = msg=>{
   if(msg.event){
-    if(msg.event==='refresh'&&!$('#modal').open)actions.refresh();
+    if(msg.event==='compact'){
+      compactMode(msg.value,msg.enabled);
+      if(!msg.enabled)toast('托盘暂不可用，已回到工作台',true);
+      return;
+    }
+    if(msg.event==='refresh'&&!ui.compact&&!document.querySelector('dialog[open]'))actions.refresh();
     if(msg.event==='suspend'){
       ui.suspended=msg.value;
-      if(!ui.suspended)views[ui.page].resume?.();
+      if(ui.suspended){
+        clearTimeout(trayState.timer);clearTimeout(historyPage.timer);clearTimeout(live.timer);
+      }else resumeView();
     }
-    if(msg.event==='drop'&&!$('#modal').open&&typeof msg.value==='string')openPage('disk',msg.value);
+    if(msg.event==='drop'&&!ui.compact&&!document.querySelector('dialog[open]')&&typeof msg.value==='string')openPage('disk',msg.value);
     if(msg.event==='finished'){
       ui.running.delete(msg.value.run);
+      if(ui.page==='history'&&(ui.compact||ui.suspended)){trayState.update=true;return}
       if(ui.page==='history')views.history.finished(msg.value);
       else toast(msg.value.code===0?'追踪已结束，可在任务账单中查看':'任务返回了非零状态，请查看账单',msg.value.code!==0);
     }
@@ -36,9 +44,7 @@ window.taskfootEvent = msg=>{
   else handler.resolve(msg.value);
 };
 if(boot.platform==='windows')window.chrome?.webview?.addEventListener('message',e=>window.taskfootEvent(e.data));
-document.addEventListener('visibilitychange',()=>{
-  if(!document.hidden&&!ui.suspended)views[ui.page]?.resume?.();
-});
+document.addEventListener('visibilitychange',resumeView);
 document.addEventListener('click',e=>{
   const target=e.target.closest('[data-do]');
   if(!target||target.disabled)return;
@@ -53,8 +59,15 @@ document.addEventListener('click',e=>{
 });
 document.addEventListener('keydown',e=>{
   if(e.defaultPrevented)return;
-  if(e.target.matches('[role=button]')&&(e.key==='Enter'||e.key===' ')){e.preventDefault();e.target.click();return}
-  if($('#modal').open)return;
+  if(ui.compact){
+    if(e.key==='Escape'){e.preventDefault();actions.tuck().catch(fail)}
+    return;
+  }
+  if(e.target.matches?.('[role=button]')&&(e.key==='Enter'||e.key===' ')){e.preventDefault();e.target.click();return}
+  if(document.querySelector('dialog[open]'))return;
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!e.isComposing){
+    e.preventDefault();actions.palette();return;
+  }
   if(e.key==='F1'){e.preventDefault();actions.about();return}
   if(e.key==='Escape'&&disk.job){e.preventDefault();actions.stopScan();return}
   if((e.ctrlKey||e.metaKey)&&ui.page==='disk'){
@@ -68,15 +81,11 @@ document.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.key==='f'){
     e.preventDefault();$('#body input[type=search]')?.focus();return;
   }
-  if(!e.target.matches('input,textarea,select')&&e.key==='Backspace'&&ui.page==='disk'){e.preventDefault();actions.up()}
+  if(!e.target.matches?.('input,textarea,select')&&e.key==='Backspace'&&ui.page==='disk'){e.preventDefault();actions.up()}
 });
 const dialog=$('#modal');
 dialog.addEventListener('cancel',e=>{if(dialog.dataset.busy)e.preventDefault()});
-dialog.addEventListener('close',()=>{
-  if(dialog.dataset.ticket)request('dismiss').catch(()=>{});
-  delete dialog.dataset.ticket;
-  dialog.innerHTML='';
-});
+dialog.addEventListener('close',()=>finishModal(dialog));
 Object.assign(actions,{
   refresh(){if(ui.page==='disk'){if($('#crumbs')&&!disk.job)actions.rescan()}else if(ui.page==='history')actions.refreshHistory();else if(ui.page==='vault')actions.refreshVault();else tick()},
   nav(name){if(name!==ui.page)openPage(name)},
@@ -89,7 +98,7 @@ Object.assign(actions,{
         <p class="prose"><b>找大文件</b>　把文件夹拖进窗口，或从磁盘空间选择起点。点击文件夹色块进入目录，用放大镜定位原件。</p>
         <p class="prose"><b>追踪一次任务</b>　点击启动追踪，选择工作目录并输入程序。查看账单时，专用临时目录与工作区分开计量。</p>
         <p class="prose"><b>保留恢复机会</b>　${boot.platform==='windows'?'通过检查的任务缓存可以先隔离，再原地恢复。':'此平台不支持 Windows 缓存隔离。'}${boot.platform==='windows'?'受保护项可以点锁查看理由。移入回收站后，请在系统中还原。':'磁盘空间页仅供查看。'}</p>
-        <div class="hint">版本 ${esc(boot.version)}　·　${esc(boot.platform)}　·　数据保存在本机<br>Ctrl + 1–4 切换页面，Ctrl + F 搜索。磁盘页按 Ctrl + H 隐藏根路径，Ctrl + O 选择目录。分享前请检查其他名称和弹窗。</div>
+        <div class="hint">版本 ${esc(boot.version)}　·　${esc(boot.platform)}　·　数据保存在本机<br>Ctrl + K 快速查找，Ctrl + 1–4 切换页面，Ctrl + F 搜索。磁盘页按 Ctrl + H 隐藏根路径，Ctrl + O 选择目录。分享前请检查其他名称和弹窗。</div>
       </div>`);
   },
   launch(){
@@ -134,13 +143,12 @@ async function reviewAction(data,onDone) {
     discard:['将隔离项移入回收站？','移入回收站','此后不能直接在这里原地恢复。需要时请先从系统回收站还原到隔离区。磁盘可用空间不一定立即增加。']
   }[data.kind];
   const d=modal('正在检查',loading('核对文件身份、保护规则和占用情况…'));
-  let active=true;
-  const stopped=()=>{active=false};
-  d.addEventListener('close',stopped,{once:true});
-  const prep=await request('prepare',data).catch(err=>{
-    if(active)modal('暂时不能处理',`<p class="notice">${esc(err.message)}</p><div class="modal-actions">${action('close','知道了')}</div>`);
+  const task=request('prepare',data);
+  const active=trackModal(d,task);
+  const prep=await task.catch(err=>{
+    if(active())modal('暂时不能处理',`<p class="notice">${esc(err.message)}</p><div class="modal-actions">${action('close','知道了')}</div>`);
   });
-  if(!active||!prep)return;
+  if(!active()||!prep)return;
   const {review:r,ticket}=prep;
   const bin=['recycle','discard'].includes(data.kind);
   modal(heading,`<div class="form"><div><h3 class="selectable">${esc(r.name)}</h3><p class="muted">${size(r.bytes)}${r.count?' · '+num(r.count)+' 个文件':''}</p></div>
@@ -153,7 +161,7 @@ async function reviewAction(data,onDone) {
   const ack=$('#ack'),approve=$('#approve');
   ack.onchange=()=>approve.disabled=!ack.checked;
   approve.onclick=async()=>{
-    if(!ack.checked||approve.disabled||!active)return;
+    if(!ack.checked||approve.disabled||!active()||!approve.isConnected)return;
     approve.disabled=true;ack.disabled=true;d.dataset.busy='1';delete d.dataset.ticket;
     approve.textContent='正在复核…';
     try{
@@ -166,4 +174,4 @@ async function reviewAction(data,onDone) {
     }finally{delete d.dataset.busy}
   };
 }
-openPage(boot.page,boot.path||{run:boot.run,bill:boot.bill});
+openPage(boot.page,boot.path||{run:boot.run,bill:boot.bill,mode:boot.mode});

@@ -1,12 +1,12 @@
 'use strict';
 const live = {
   data:null, timer:0, busy:false, paused:false, grouped:"tree",
-  query:'', filter:'all', order:'bytes', ascending:false,
+  exact:null,query:'', filter:'all', order:'bytes', ascending:false,
   open:new Set(), samples:[], paths:new Map()
 };
 const groups={ai:'AI 助手',node:'Node.js',rust:'Rust',python:'Python',editor:'编辑器',web:'浏览器',tools:'开发工具'};
 const family={ai:'ai',node:'dev',rust:'dev',python:'dev',editor:'dev',web:'web',tools:'dev'};
-const liveActive = () => ui.page==='live'&&!ui.suspended&&!live.paused&&!document.hidden;
+const liveActive = () => ui.page==='live'&&!ui.compact&&!ui.suspended&&!live.paused&&!document.hidden;
 const keyOf = row => `${row.pid}_${row.started}`;
 const labelOf = row => row.name.replace(/\.exe$/i,'');
 const appKey = row => labelOf(row).toLowerCase().replace(/ helper( \(.+\))?$/,'');
@@ -58,6 +58,7 @@ function groupRows(data) {
   const query=live.query.toLowerCase().trim(), batches=new Map();
   for(const r of data.rows){
     if(live.filter!=='all'&&family[r.group]!==live.filter)continue;
+    if(live.exact&&live.exact!==keyOf(r))continue;
     if(query&&!`${r.name} ${groups[r.group]} ${r.pid}`.toLowerCase().includes(query))continue;
     const tree=live.grouped==='tree'&&!query&&live.filter==='all';
     const key=tree?r.rootKey:(live.grouped==='app'||(live.grouped==='tree'&&live.filter!=='all'))&&(!query||!/^\d+$/.test(query))?appKey(r):r.selfKey;
@@ -165,7 +166,7 @@ function liveToolbar(){
       ${Object.entries({tree:'进程树',app:'按应用',flat:'独立进程'}).map(([k,v])=>`<option value="${k}" ${k===live.grouped?'selected':''}>${v}</option>`).join('')}
     </select></div>`;
   $('#group-mode').onchange=e=>{live.grouped=e.target.value;liveRows()};
-  $('#live-search').oninput=e=>{live.query=e.target.value;liveRows()};
+  $('#live-search').oninput=e=>{live.exact=null;live.query=e.target.value;liveRows()};
 }
 views.live={
   enter(){
@@ -187,8 +188,8 @@ views.live={
 Object.assign(actions,{
   retryLive:tick,
   pause(){live.paused=!live.paused;title(live.paused?'paused':'live');liveStatus();tick()},
-  resetLive(){live.filter='all';live.query='';liveToolbar();liveRows()},
-  liveFilter(id){live.filter=id;liveToolbar();liveRows()},
+  resetLive(){live.exact=null;live.filter='all';live.query='';liveToolbar();liveRows()},
+  liveFilter(id){if(live.exact){live.query='';live.exact=null}live.filter=id;liveToolbar();liveRows()},
   order(id){live.ascending=live.order===id&&!live.ascending;live.order=id;liveRows()},
   expand(id){if(live.open.has(id))live.open.delete(id);else live.open.add(id);liveRows()},
 });

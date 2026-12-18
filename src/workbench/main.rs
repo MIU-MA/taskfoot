@@ -10,6 +10,8 @@ mod portable;
 #[cfg(all(windows, feature = "workbench-check"))]
 mod preview;
 mod service;
+#[cfg(windows)]
+mod tray;
 #[cfg(unix)]
 use portable as platform;
 
@@ -57,6 +59,10 @@ fn resource(request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         (true, "/space.js") => Some(("text/javascript", include_str!("ui/space.js"))),
         (true, "/disk.js") => Some(("text/javascript", include_str!("ui/disk.js"))),
         (true, "/history.js") => Some(("text/javascript", include_str!("ui/history.js"))),
+        (true, "/tools.css") => Some(("text/css", include_str!("ui/tools.css"))),
+        (true, "/timeline.js") => Some(("text/javascript", include_str!("ui/timeline.js"))),
+        (true, "/palette.js") => Some(("text/javascript", include_str!("ui/palette.js"))),
+        (true, "/mini.js") => Some(("text/javascript", include_str!("ui/mini.js"))),
         (true, "/app.js") => Some(("text/javascript", include_str!("ui/app.js"))),
         _ => None,
     };
@@ -82,6 +88,10 @@ fn startup(args: &[OsString]) -> Option<Value> {
         [] => {}
         [f] if f == "--scan" => state["page"] = json!("disk"),
         [f] if f == "--history" => state["page"] = json!("history"),
+        [f] if f == "--timeline" => {
+            state["page"] = json!("history");
+            state["mode"] = json!("activity");
+        }
         [f, id] if f == "--trace" || f == "--bill" => {
             state["page"] = json!("history");
             state["run"] = json!(parse_id(id)?);
@@ -126,6 +136,12 @@ struct Call {
     data: Value,
 }
 enum Notice {
+    #[cfg(windows)]
+    Tray(tray::Action),
+    #[cfg(all(windows, feature = "workbench-check"))]
+    TrayProbe(u32),
+    #[cfg(all(windows, feature = "workbench-check"))]
+    TestDeadline,
     Invoke(Call),
     Return(u32, ResultData),
     Drop(PathBuf),
@@ -161,17 +177,27 @@ fn respond(web: &WebView, id: u32, data: ResultData) {
         },
     );
 }
-fn live_worker(proxy: EventLoopProxy<Notice>) -> mpsc::SyncSender<Option<u32>> {
+enum Sample {
+    Reset,
+    Peek(u32),
+    Live(u32, usize),
+}
+
+fn live_worker(proxy: EventLoopProxy<Notice>) -> mpsc::SyncSender<Sample> {
     let (tx, rx) = mpsc::sync_channel(2);
     thread::spawn(move || {
         let mut m = monitor::Monitor::default();
         while let Ok(msg) = rx.recv() {
-            if let Some(id) = msg {
-                if proxy.send_event(Notice::Return(id, m.read())).is_err() {
-                    break;
+            let (id, result) = match msg {
+                Sample::Reset => {
+                    m.reset();
+                    continue;
                 }
-            } else {
-                m.reset();
+                Sample::Peek(id) => (id, monitor::Monitor::default().read(2048)),
+                Sample::Live(id, count) => (id, m.read(count)),
+            };
+            if proxy.send_event(Notice::Return(id, result)).is_err() {
+                break;
             }
         }
     });
@@ -180,11 +206,13 @@ fn live_worker(proxy: EventLoopProxy<Notice>) -> mpsc::SyncSender<Option<u32>> {
 
 fn title(window: &Window, key: &str) {
     let text = match key {
-        "live" => "实时总览",
+        "live" | "paused" => "实时总览",
+        "mini" => "资源概况",
         "disk" => "空间盘点",
         "scanning" => "正在扫描目录",
         "results" => "扫描结果",
         "history" => "任务追踪",
+        "activity" => "任务时间轴",
         "running" => "追踪中",
         "vault" => "隔离与恢复",
         _ => return,
@@ -202,7 +230,9 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     let builder = {
         use tao::platform::windows::WindowBuilderExtWindows;
-        builder.with_drag_and_drop(false)
+        builder
+            .with_drag_and_drop(false)
+            .with_window_icon(tray::icon())
     };
     #[cfg(all(windows, feature = "workbench-check"))]
     let testing = state["check"] == true;
@@ -280,10 +310,61 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
     };
     #[cfg(all(windows, feature = "workbench-check"))]
     let inspector = events.create_proxy();
+    #[cfg(windows)]
+    let display = events.create_proxy();
+    #[cfg(windows)]
+    let mut tray = tray::Tray::new(
+        events.create_proxy(),
+        cfg!(feature = "workbench-check") && state["check"] == true,
+    );
+    #[cfg(all(windows, feature = "workbench-check"))]
+    if testing {
+        let timeout = display.clone();
+        thread::spawn(move || {
+            thread::sleep(std::time::Duration::from_secs(70));
+            let _ = timeout.send_event(Notice::TestDeadline);
+        });
+    }
+    #[cfg(all(windows, feature = "workbench-check"))]
+    let mut late_lock = None;
+    #[cfg(all(windows, feature = "workbench-check"))]
+    let mut last_stage = Value::Null;
     let mut suspended = false;
     let mut live = state["page"] == "live";
     events.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
+        let visibility = matches!(
+            &event,
+            Event::WindowEvent {
+                event: WindowEvent::Resized(_) | WindowEvent::Focused(_),
+                ..
+            }
+        );
+        #[cfg(windows)]
+        let visibility = visibility
+            || matches!(
+                &event,
+                Event::UserEvent(Notice::Tray(tray::Action::Minimize))
+            );
+        if visibility {
+            #[cfg(windows)]
+            tray.park(&window);
+            let asleep = window.is_minimized();
+            #[cfg(windows)]
+            let asleep = asleep || tray.parked;
+            if asleep != suspended {
+                suspended = asleep;
+                if asleep {
+                    let _ = tx.try_send(Sample::Reset);
+                    post(&web, json!({"event":"suspend","value":true}));
+                }
+                #[cfg(windows)]
+                platform::idle(&web, asleep);
+                if !asleep {
+                    post(&web, json!({"event":"suspend","value":false}));
+                }
+            }
+        }
         match event {
             Event::WindowEvent {
                 event:
@@ -301,26 +382,46 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
-            } => *flow = ControlFlow::Exit,
-            Event::WindowEvent {
-                event: WindowEvent::Resized(_) | WindowEvent::Focused(_),
-                ..
             } => {
-                let asleep = window.is_minimized();
-                if asleep != suspended {
-                    suspended = asleep;
-                    if asleep {
-                        let _ = tx.try_send(None);
-                    }
-                    if asleep {
-                        post(&web, json!({"event":"suspend","value":true}));
-                    }
+                #[cfg(windows)]
+                tray.detach();
+                *flow = ControlFlow::Exit;
+            }
+            #[cfg(windows)]
+            Event::LoopDestroyed => tray.detach(),
+            #[cfg(windows)]
+            Event::UserEvent(Notice::Tray(how)) if how != tray::Action::Minimize => {
+                if tray.activate(&window, how) {
                     #[cfg(windows)]
-                    platform::idle(&web, asleep);
-                    if !asleep {
-                        post(&web, json!({"event":"suspend","value":false}));
+                    if suspended {
+                        platform::idle(&web, false);
+                        suspended = false;
                     }
+                    let small = tray.compact();
+                    if small && !live {
+                        let _ = tx.try_send(Sample::Reset);
+                    }
+                    post(
+                        &web,
+                        json!({"event":"compact","value":small,"enabled":tray.enabled()}),
+                    );
+                    post(&web, json!({"event":"suspend","value":false}));
                 }
+            }
+            #[cfg(all(windows, feature = "workbench-check"))]
+            Event::UserEvent(Notice::TestDeadline) if testing => {
+                tray.detach();
+                preview::finish(&json!({"failure":"UI check did not finish in 70 seconds",
+                    "stage":last_stage,"suspended":suspended,"minimized":window.is_minimized()}));
+                *flow = ControlFlow::Exit;
+            }
+            #[cfg(all(windows, feature = "workbench-check"))]
+            Event::UserEvent(Notice::TrayProbe(id)) if testing => {
+                let ready = suspended && tray.exercise(&window);
+                if !ready {
+                    let _ = display.send_event(Notice::Tray(tray::Action::Full));
+                }
+                respond(&web, id, Ok(json!(ready)));
             }
             Event::UserEvent(Notice::Finished(id, code)) => post(
                 &web,
@@ -334,6 +435,11 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
                 let Call { id, op, data } = req;
                 let result = match op.as_str() {
                     #[cfg(all(windows, feature = "workbench-check"))]
+                    "test_stage" if testing => {
+                        last_stage = data;
+                        return;
+                    }
+                    #[cfg(all(windows, feature = "workbench-check"))]
                     "capture" if testing => {
                         if preview::capture(&web, id, &data, inspector.clone()).is_ok() {
                             return;
@@ -342,28 +448,81 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     #[cfg(all(windows, feature = "workbench-check"))]
                     "finish" if testing => {
+                        tray.detach();
                         preview::finish(&data);
                         *flow = ControlFlow::Exit;
                         return;
+                    }
+                    #[cfg(all(windows, feature = "workbench-check"))]
+                    "test_lock" if testing => {
+                        late_lock.take();
+                        if data == true {
+                            late_lock = preview::late_lock();
+                        }
+                        Ok(Value::Bool(late_lock.is_some()))
                     }
                     #[cfg(all(windows, feature = "workbench-check"))]
                     "resize" if testing => {
                         window.set_inner_size(LogicalSize::new(820., 590.));
                         Ok(Value::Null)
                     }
+                    #[cfg(windows)]
+                    "tray" => {
+                        if let Some(on) = data.as_bool() {
+                            tray.set(&window, on).map(Value::Bool)
+                        } else {
+                            Ok(Value::Bool(tray.enabled()))
+                        }
+                    }
+                    #[cfg(windows)]
+                    "expand" if tray.enabled() => {
+                        let _ = display.send_event(Notice::Tray(tray::Action::Full));
+                        Ok(Value::Null)
+                    }
+                    #[cfg(windows)]
+                    "tuck" if tray.enabled() => {
+                        window.set_minimized(true);
+                        Ok(Value::Null)
+                    }
+                    #[cfg(all(windows, feature = "workbench-check"))]
+                    "test_park" if testing && tray.enabled() => {
+                        let callback = display.clone();
+                        window.set_minimized(true);
+                        thread::spawn(move || {
+                            thread::sleep(std::time::Duration::from_millis(800));
+                            let _ = callback.send_event(Notice::TrayProbe(id));
+                        });
+                        return;
+                    }
                     "title" => {
                         let name = data.as_str().unwrap_or_default();
                         title(&window, name);
                         if live && name != "live" {
-                            let _ = tx.try_send(None);
+                            let _ = tx.try_send(Sample::Reset);
                         }
-                        live = name == "live";
+                        live = name == "live" || name == "mini";
                         Ok(Value::Null)
                     }
-                    "sample" => {
-                        if suspended || !live || window.is_minimized() {
+                    #[cfg(windows)]
+                    "mini_sample" if tray.compact() && !suspended && !window.is_minimized() => {
+                        if tx.try_send(Sample::Live(id, 3)).is_ok() {
+                            return;
+                        }
+                        Ok(Value::Null)
+                    }
+                    "mini_sample" => Ok(Value::Null),
+                    "sample" | "peek" => {
+                        let once = op == "peek";
+                        if suspended || (!live && !once) || window.is_minimized() {
                             Ok(Value::Null)
-                        } else if tx.try_send(Some(id)).is_ok() {
+                        } else if tx
+                            .try_send(if once {
+                                Sample::Peek(id)
+                            } else {
+                                Sample::Live(id, 2048)
+                            })
+                            .is_ok()
+                        {
                             return;
                         } else {
                             Err("上一轮采样仍在进行".into())
@@ -428,6 +587,16 @@ fn main() {
     }
     #[cfg(all(windows, feature = "workbench-check"))]
     if args.first().is_some_and(|s| s == "--check-ui") && preview::test_folder().is_some() {
+        let suite = args.get(1).and_then(|s| s.to_str()).unwrap_or("live");
+        if let Err(error) = preview::exercise(suite, args.get(2).is_some_and(|s| s == "--keep")) {
+            preview::finish(&json!({"failure":error.to_string()}));
+            std::process::exit(3);
+        }
+        return;
+    }
+    #[cfg(all(windows, feature = "workbench-check"))]
+    if args.first().is_some_and(|s| s == "--internal-check-ui") && preview::test_folder().is_some()
+    {
         let mut state = startup(&[]).unwrap();
         state["check"] = json!(true);
         state["suite"] = json!(args.get(1).and_then(|s| s.to_str()).unwrap_or("live"));
@@ -438,7 +607,7 @@ fn main() {
     }
     let Some(state) = startup(&args) else {
         eprintln!(
-            "taskfoot-gui [--dark|--light] [--scan|--history|--trace <id>|--bill <id>|<path>]"
+            "taskfoot-gui [--dark|--light] [--scan|--history|--timeline|--trace <id>|--bill <id>|<path>]"
         );
         std::process::exit(2)
     };

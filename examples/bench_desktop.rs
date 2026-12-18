@@ -3,6 +3,8 @@
 //! user's windows. Measure only processes created here.
 #[path = "support/browser_data.rs"]
 mod browser_data;
+#[path = "support/test_desktop.rs"]
+mod test_desktop;
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -15,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 use taskfoot::disk::directory_id;
+use test_desktop::wide;
 use uuid::Uuid;
 #[path = "support/trace_bench.rs"]
 mod trace_bench;
@@ -36,10 +39,7 @@ fn check(value: bool, why: &str) -> io::Result<()> {
         Err(io::Error::other(why.to_owned()))
     }
 }
-fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
-    s.as_ref().encode_wide().chain([0]).collect()
-}
-fn environment(root: &Path, data: &Path) -> Vec<u16> {
+fn environment(root: &Path) -> Vec<u16> {
     let mut vars: Vec<_> = env::vars_os()
         .filter(|(k, _)| {
             !matches!(
@@ -48,7 +48,12 @@ fn environment(root: &Path, data: &Path) -> Vec<u16> {
             )
         })
         .collect();
-    for (name, p) in [("TEMP", data), ("TMP", data), ("LOCALAPPDATA", root)] {
+    let tmp = browser_data::temporary(root);
+    for (name, p) in [
+        ("TEMP", tmp.as_path()),
+        ("TMP", &tmp),
+        ("LOCALAPPDATA", root),
+    ] {
         vars.push((OsString::from(name), p.as_os_str().to_owned()));
     }
     vars.push((
@@ -66,9 +71,15 @@ fn environment(root: &Path, data: &Path) -> Vec<u16> {
     block
 }
 
+#[derive(Clone, Copy)]
+enum Page {
+    Disk,
+    History,
+    Timeline,
+    Live,
+}
 struct App {
-    desktop: HDESK,
-    process: HANDLE,
+    child: test_desktop::Child,
     pid: u32,
     hwnd: HWND,
 }
@@ -77,14 +88,10 @@ impl Drop for App {
         // Never use a PID after the original process has signalled. A
         // timeout preserves the synthetic directory for inspection.
         unsafe {
-            if !self.process.is_null() {
-                if !self.hwnd.is_null() && WaitForSingleObject(self.process, 0) == WAIT_TIMEOUT {
-                    PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
-                    WaitForSingleObject(self.process, 4000);
-                }
-                CloseHandle(self.process);
+            if !self.hwnd.is_null() && WaitForSingleObject(self.child.process, 0) == WAIT_TIMEOUT {
+                PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
+                WaitForSingleObject(self.child.process, 4000);
             }
-            CloseDesktop(self.desktop);
         }
     }
 }
@@ -106,80 +113,42 @@ unsafe extern "system" fn find(hwnd: HWND, l: LPARAM) -> i32 {
     }
 }
 impl App {
-    fn start(exe: &Path, root: &Path, data: &Path, tracking: bool) -> io::Result<Self> {
-        let mut name = wide(format!("TaskFoot-{}", Uuid::new_v4()));
-        let mut block = environment(root, data);
+    fn start(exe: &Path, root: &Path, data: &Path, page: Page) -> io::Result<Self> {
+        let mut block = environment(root);
         let mut command = OsString::from("\"");
         command.push(exe);
-        if tracking {
-            command.push("\" --history");
-        } else {
-            command.push("\" \"");
-            command.push(data);
-            command.push("\"");
-        }
-        let mut command = wide(command);
-        // SAFETY: all input strings, the environment and the startup
-        // structure live through CreateProcessW. No handles are inherited.
-        unsafe {
-            let desktop = CreateDesktopW(
-                name.as_ptr(),
-                null(),
-                null(),
-                0,
-                DESKTOP_READOBJECTS
-                    | DESKTOP_WRITEOBJECTS
-                    | DESKTOP_CREATEWINDOW
-                    | DESKTOP_CREATEMENU
-                    | DESKTOP_ENUMERATE,
-                null(),
-            );
-            check(!desktop.is_null(), "当前会话不能新建测试桌面")?;
-            let mut app = Self {
-                desktop,
-                process: null_mut(),
-                pid: 0,
-                hwnd: null_mut(),
-            };
-            let startup = STARTUPINFOW {
-                cb: size_of::<STARTUPINFOW>() as u32,
-                lpDesktop: name.as_mut_ptr(),
-                dwFlags: STARTF_USESHOWWINDOW,
-                wShowWindow: SW_HIDE as u16,
-                ..Default::default()
-            };
-            let mut child = PROCESS_INFORMATION::default();
-            if CreateProcessW(
-                wide(exe).as_ptr(),
-                command.as_mut_ptr(),
-                null(),
-                null(),
-                0,
-                CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
-                block.as_mut_ptr().cast(),
-                wide(root).as_ptr(),
-                &startup,
-                &mut child,
-            ) == 0
-            {
-                return Err(io::Error::last_os_error());
+        match page {
+            Page::History => command.push("\" --history"),
+            Page::Timeline => command.push("\" --timeline"),
+            Page::Live => command.push("\""),
+            Page::Disk => {
+                command.push("\" \"");
+                command.push(data);
+                command.push("\"");
             }
-            CloseHandle(child.hThread);
-            app.process = child.hProcess;
-            app.pid = child.dwProcessId;
+        }
+        let (child, pid) = test_desktop::launch(exe, &command, root, Some(&mut block), true)?;
+        let mut app = Self {
+            child,
+            pid,
+            hwnd: null_mut(),
+        };
+        // SAFETY: only this application's window on the new desktop.
+        unsafe {
             let start = Instant::now();
-            let expected = if tracking {
-                "追踪中"
-            } else {
-                "扫描结果"
+            let expected = match page {
+                Page::History => "追踪中",
+                Page::Timeline => "任务时间轴",
+                Page::Disk => "扫描结果",
+                Page::Live => "实时总览",
             };
             while app.hwnd.is_null() || !app.title().ends_with(expected) {
                 check(
-                    WaitForSingleObject(app.process, 0) == WAIT_TIMEOUT
+                    WaitForSingleObject(app.child.process, 0) == WAIT_TIMEOUT
                         && start.elapsed() < Duration::from_secs(18),
                     "桌面窗口未成功启动",
                 )?;
-                EnumDesktopWindows(desktop, Some(find), &mut app as *mut _ as isize);
+                EnumDesktopWindows(app.child.desktop, Some(find), &mut app as *mut _ as isize);
                 thread::sleep(Duration::from_millis(10));
             }
             check(
@@ -245,7 +214,7 @@ impl App {
         // SAFETY: send F5 to our own matching live window on a non-input desktop.
         unsafe {
             check(
-                WaitForSingleObject(self.process, 0) == WAIT_TIMEOUT
+                WaitForSingleObject(self.child.process, 0) == WAIT_TIMEOUT
                     && GetWindowThreadProcessId(self.hwnd, &mut pid) != 0
                     && pid == self.pid
                     && PostMessageW(self.hwnd, WM_KEYDOWN, VK_F5 as usize, 0x003f0001) != 0
@@ -282,6 +251,7 @@ impl App {
             }
         }
         let (mut ws, mut commit, mut samples) = (0, 0, 0);
+        let (mut cpu, mut with_cpu) = (0u64, 0);
         for pid in &owned {
             // SAFETY: only query counters on read-only handles to observed descendants.
             unsafe {
@@ -298,15 +268,23 @@ impl App {
                     ws += m.WorkingSetSize;
                     commit += m.PrivateUsage;
                     samples += 1;
+                    let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
+                    if GetProcessTimes(process, &mut start, &mut end, &mut kernel, &mut user) != 0 {
+                        for t in [kernel, user] {
+                            cpu += (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+                        }
+                        with_cpu += 1;
+                    }
                 }
                 CloseHandle(process);
             }
         }
         println!(
-            "含 WebView2 共读到 {samples}/{} 个进程    工作集相加 {:.2} MiB（共享页可重复）   私有提交相加 {:.2} MiB",
+            "含 WebView2 共读到 {samples}/{} 个进程    工作集相加 {:.2} MiB（共享页可重复）   私有提交相加 {:.2} MiB    存活进程 CPU 累计 {:.2} ms（{with_cpu} 个）",
             owned.len(),
             ws as f64 / 1048576.,
-            commit as f64 / 1048576.
+            commit as f64 / 1048576.,
+            cpu as f64 / 10000.
         );
         Ok(())
     }
@@ -318,13 +296,13 @@ impl App {
             let size = size_of_val(&m) as u32;
             check(
                 GetProcessMemoryInfo(
-                    self.process,
+                    self.child.process,
                     (&mut m as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
                     size,
                 ) != 0
-                    && GetProcessHandleCount(self.process, &mut handles) != 0
+                    && GetProcessHandleCount(self.child.process, &mut handles) != 0
                     && GetProcessTimes(
-                        self.process,
+                        self.child.process,
                         &mut created,
                         &mut exit,
                         &mut kernel,
@@ -341,8 +319,8 @@ impl App {
                 mib(m.WorkingSetSize),
                 mib(m.PeakWorkingSetSize),
                 mib(m.PrivateUsage),
-                GetGuiResources(self.process, GR_GDIOBJECTS),
-                GetGuiResources(self.process, GR_USEROBJECTS),
+                GetGuiResources(self.child.process, GR_GDIOBJECTS),
+                GetGuiResources(self.child.process, GR_USEROBJECTS),
                 cpu as f64 / 10000.
             );
             self.group()?;
@@ -395,8 +373,8 @@ impl App {
             PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
             let mut code = 1;
             check(
-                WaitForSingleObject(self.process, 5000) == WAIT_OBJECT_0
-                    && GetExitCodeProcess(self.process, &mut code) != 0
+                WaitForSingleObject(self.child.process, 5000) == WAIT_OBJECT_0
+                    && GetExitCodeProcess(self.child.process, &mut code) != 0
                     && code == 0,
                 "窗口未正常退出",
             )?;
@@ -521,6 +499,58 @@ fn options(args: impl IntoIterator<Item = OsString>) -> io::Result<(usize, bool)
 mod tests {
     use super::*;
     #[test]
+    fn isolated_browser_temp_never_mutates_the_measurement_or_accepts_unknown_data() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+        let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+        let parent_id = directory_id(&parent).unwrap();
+        let root = parent.join(format!("browser-test-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let id = directory_id(&root).unwrap();
+        let state = root.join("TaskFoot");
+        fs::create_dir(&state).unwrap();
+        let sample = root.join("sample");
+        fs::create_dir(&sample).unwrap();
+        for accepted in [true, false] {
+            let profile = browser_data::Profile::new(&root).unwrap();
+            let scratch = browser_data::temporary(&root);
+            let variables = environment(&root);
+            for key in ["TEMP", "TMP"] {
+                let expected: Vec<_> = format!("{key}={}", scratch.display())
+                    .encode_utf16()
+                    .collect();
+                assert!(variables.split(|w| *w == 0).any(|v| v == expected));
+            }
+            let transfers = scratch.join("msedgeedge_BITS_1024_333");
+            fs::create_dir(&transfers).unwrap();
+            let file = transfers.join(if accepted { "BITFE1.tmp" } else { "notes.txt" });
+            fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .attributes(FILE_ATTRIBUTE_HIDDEN)
+                .open(&file)
+                .unwrap()
+                .set_len(1922)
+                .unwrap();
+            assert_eq!(profile.finish().is_ok(), accepted);
+            assert_eq!(file.try_exists().unwrap(), !accepted);
+            assert!(fs::read_dir(&sample).unwrap().next().is_none());
+            if !accepted {
+                assert_eq!(fs::metadata(&file).unwrap().len(), 1922);
+                fs::remove_file(file).unwrap();
+                fs::remove_dir(transfers).unwrap();
+                fs::remove_dir(scratch).unwrap();
+                fs::remove_dir(state.join("WebView")).unwrap();
+            }
+        }
+        assert_eq!(directory_id(&root).unwrap(), id);
+        assert_eq!(directory_id(&parent).unwrap(), parent_id);
+        for empty in [sample, state, root] {
+            fs::remove_dir(empty).unwrap();
+        }
+    }
+
+    #[test]
     fn comparison_is_explicit_and_never_accepts_user_paths() {
         let parse = |a: &[&str]| options(a.iter().map(OsString::from));
         assert_eq!(parse(&[]).unwrap(), (8, false));
@@ -534,9 +564,76 @@ mod tests {
     }
 }
 
+fn live_test(stress: bool) -> io::Result<()> {
+    let exe = binary()?;
+    let cwd = env::current_dir()?;
+    let parent = directory_id(&cwd)?;
+    let root = cwd.join(format!("taskfoot-live-bench-{}", Uuid::new_v4()));
+    fs::create_dir(&root)?;
+    let id = directory_id(&root)?;
+    let data = root.join("sample");
+    fs::create_dir(&data)?;
+    let sample = directory_id(&data)?;
+    let state = root.join("TaskFoot");
+    fs::create_dir(&state)?;
+    let initial = directory_id(&state)?;
+    let profile = browser_data::Profile::new(&root)?;
+    println!(
+        "独立桌面仅打印工作台进程组的计数器。本轮样本目录 {}",
+        root.display()
+    );
+    let app = App::start(&exe, &root, &data, Page::Live)?;
+    let started = Instant::now();
+    for second in [4, 12, 30, 60, 90, 120] {
+        if second > 12 && !stress {
+            break;
+        }
+        thread::sleep(Duration::from_secs(second).saturating_sub(started.elapsed()));
+        check(app.title().ends_with("实时总览"), "未停留在总览")?;
+        app.counters(&format!("总览 {second} 秒"))?;
+    }
+    // SAFETY: this is the benchmark's own window on its own desktop.
+    unsafe {
+        ShowWindow(app.hwnd, SW_MINIMIZE);
+    }
+    thread::sleep(Duration::from_secs(2));
+    app.counters("最小化 2 秒后")?;
+    thread::sleep(Duration::from_secs(8));
+    app.counters("最小化 10 秒后")?;
+    app.close()?;
+    drop(app);
+    profile.finish()?;
+    check(
+        directory_id(&cwd)? == parent
+            && directory_id(&root)? == id
+            && directory_id(&data)? == sample
+            && directory_id(&state)? == initial,
+        "测试目录身份变化，保留本轮样本",
+    )?;
+    fs::remove_dir(state)?;
+    fs::remove_dir(data)?;
+    fs::remove_dir(root)
+}
+
 fn main() -> io::Result<()> {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    if env::args_os().nth(1).as_deref() == Some(OsStr::new("--timeline")) {
+        let stress = env::args_os().skip(2).eq([OsString::from("--stress")]);
+        check(
+            stress || env::args_os().count() == 2,
+            "用法为 --timeline [--stress]",
+        )?;
+        return trace_bench::timeline(&binary()?, stress);
+    }
+    if env::args_os().nth(1).as_deref() == Some(OsStr::new("--overview")) {
+        let stress = env::args_os().skip(2).eq([OsString::from("--stress")]);
+        check(
+            stress || env::args_os().count() == 2,
+            "用法为 --overview [--stress]",
+        )?;
+        return live_test(stress);
     }
     if env::args_os().nth(1).as_deref() == Some(OsStr::new("--resources")) {
         let stress = env::args_os().skip(2).eq([OsString::from("--stress")]);
@@ -575,7 +672,7 @@ fn main() -> io::Result<()> {
     fs::create_dir(root.join("TaskFoot"))?;
     let profile = browser_data::Profile::new(&root)?;
     let start = Instant::now();
-    let app = App::start(&exe, &root, &data, false)?;
+    let app = App::start(&exe, &root, &data, Page::Disk)?;
     println!("启动至首轮扫描完成 {} ms", start.elapsed().as_millis());
     app.measure(repeat)?;
     drop(app);

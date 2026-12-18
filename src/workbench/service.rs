@@ -3,6 +3,7 @@
 use super::{Call, Notice, ResultData, platform};
 use platform::{Browse, Progress};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -19,6 +20,42 @@ pub const CHANGED: &str = "项目已变化或无法核对，请刷新后再试";
 const BAD: &str = "请求不完整，请重新选择";
 type Job = (Call, Arc<Progress>);
 type Busy = Arc<Mutex<HashMap<u32, Arc<Progress>>>>;
+
+// An unchanged read still goes to the store. Keep no report cache in the
+// worker and avoid sending the WebView another potentially large trace.
+// This stamp is for presentation only, never for an action on a file.
+fn snapshot(mut result: Value, seen: &Value) -> ResultData {
+    let Some(object) = result.as_object_mut() else {
+        return Err(BAD.into());
+    };
+    object.remove("generated_at");
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, &result).map_err(|_| BAD)?;
+    let stamp = format!("{:x}", hash.finalize());
+    if seen.as_str() == Some(&stamp) {
+        return Ok(Value::Null);
+    }
+    result["revision"] = Value::String(stamp);
+    Ok(result)
+}
+
+#[test]
+fn snapshot_suppresses_only_unchanged_history_or_trace() {
+    let first = json!({"generated_at":"earlier","rows":[{"elapsed_ms":12}],"invalid":0});
+    let stamp = snapshot(first, &Value::Null).unwrap()["revision"].clone();
+    let mut later = json!({"generated_at":"later","rows":[{"elapsed_ms":12}],"invalid":0});
+    assert!(snapshot(later.clone(), &stamp).unwrap().is_null());
+    later["invalid"] = json!(1);
+    assert!(!snapshot(later.clone(), &stamp).unwrap().is_null());
+    later["invalid"] = json!(0);
+    later["rows"][0]["elapsed_ms"] = json!(11);
+    assert_ne!(snapshot(later, &stamp).unwrap()["revision"], stamp);
+    let current = json!({"row":{"run_id":"demo"},"resources":{"current":{"logical_bytes":18}}});
+    let mut old = current.clone();
+    old["resources"]["current"] = Value::Null;
+    let seen = snapshot(old, &Value::Null).unwrap()["revision"].clone();
+    assert_ne!(snapshot(current, &seen).unwrap()["revision"], seen);
+}
 
 pub struct Lane {
     tx: mpsc::SyncSender<Job>,
@@ -199,7 +236,12 @@ impl Service {
             }
             "history" | "trace" | "verify" | "vault" | "plan" => {
                 let workspace = self.workspace(&data);
-                platform::history(&op, &data, p, workspace.as_deref())
+                let result = platform::history(&op, &data, p, workspace.as_deref())?;
+                if matches!(op.as_str(), "history" | "trace") {
+                    snapshot(result, &data["seen"])
+                } else {
+                    Ok(result)
+                }
             }
             "prepare" => {
                 self.pending = None;

@@ -3,20 +3,33 @@
   const pause=ms=>new Promise(r=>setTimeout(r,ms));
   const result={checks:[],errors:[]};
   const end=()=>window.ipc.postMessage(JSON.stringify({id:4294967290,op:'finish',data:result}));
+  // Record only test stages and visibility. Never include native readings,
+  // input text, the command, a process name or a path in a timeout report.
+  const stage=name=>window.ipc.postMessage(JSON.stringify({id:4294967289,op:'test_stage',
+    data:{name,hidden:document.hidden,atMs:Math.round(performance.now())}}));
   window.addEventListener('error',e=>result.errors.push(e.message+' ('+e.lineno+')'));
   window.addEventListener('unhandledrejection',e=>result.errors.push(String(e.reason)));
   document.addEventListener('DOMContentLoaded',async()=>{
+    stage('loaded');
     setTimeout(()=>{result.errors.push('test timed out');end()},60000);
     try{
       const wait=async(test,label)=>{
-        for(let i=0;i<415;i++){if(test()){result.checks.push(label);return}await pause(55)}
+        stage(label);
+        const until=performance.now()+23000;
+        while(performance.now()<until){
+          if(result.errors.length)throw new Error(label);
+          if(test()){result.checks.push(label);return}
+          await pause(55);
+        }
         throw new Error(label);
       };
       const shot=async label=>{
+        stage('before '+label);
         if($('#crumbs')&&!disk.hidden)actions.hidePath();
         await pause(370);
         if($('main').scrollWidth>$('main').clientWidth||$('#body').scrollWidth>$('#body').clientWidth+2)result.errors.push('overflow '+label);
         await request('capture',label);
+        stage('after '+label);
       };
       await wait(()=>live.data,'native sample');
       await wait(()=>live.data?.cpu!=null,'second CPU sample');
@@ -27,7 +40,7 @@
       clearTimeout(live.timer);
       const rows=[];
       const names=[['Orca','ai',8,2840],['Code','editor',9,1459],['chrome','web',10,1172],['Codex','ai',3,820],['node','node',4,635],['rustc','rust',2,335],['python','python',1,142],['cargo','rust',1,87],['claude','ai',1,63],['git','tools',1,6]];
-      for(const [name,group,count,mib] of names) for(let i=0;i<count;i++)rows.push({name:name+'.exe',group,bytes:Math.round(mib*1048576/count),pid:1000+rows.length,delta:[2,-1,0,1,4,-3,0][rows.length%7]*524288,cpu:((mib%17)+.4)/count});
+      for(const [name,group,count,mib] of names) for(let i=0;i<count;i++)rows.push({name:name+'.exe',group,bytes:Math.round(mib*1048576/count),pid:1000+rows.length,delta:[2,-1,0,1,4,-3,0][rows.length%7]*524288,cpu:((mib%17)+.4)/count/3});
       const first=new Map();
       for(const r of rows){
         r.started=1000000+r.pid;
@@ -55,6 +68,33 @@
       $('#live-search').value='Codex';$('#live-search').dispatchEvent(new Event('input'));
       await wait(()=>$$('.proc.line').length===1,'search');
       actions.resetLive();
+      const hotkey=()=>document.body.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,ctrlKey:true,key:'k'}));
+      const key=k=>$('#find-all').dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:k}));
+      const type=value=>{const field=$('#find-all');field.value=value;field.dispatchEvent(new Event('input'))};
+      if(boot.suite==='history'){
+        hotkey();
+        await wait(()=>finder.open&&document.activeElement===$('#find-all'),'keyboard launcher');
+        key('ArrowDown');
+        if(!$('#opt-1[aria-selected=true]'))throw new Error('launcher movement');
+        await shot('palette');
+        type('cdx');
+        await wait(()=>$('#find-list [aria-selected=true]')?.textContent.includes('Codex'),'fuzzy local process match');
+        key('Enter');
+        await wait(()=>live.exact&&$$('.proc.line').length===1,'process instance filter');
+        const process=live.data.rows.find(r=>live.exact===keyOf(r));
+        process.started++;
+        if(groupRows(live.data).length)throw new Error('reused PID');
+        process.started--;actions.resetLive();
+        hotkey();
+        type('深色主题');key('Enter');
+        await wait(()=>ui.theme==='dark'&&!finder.open,'theme via palette');
+        actions.theme('light');
+        hotkey();type('启动追踪');key('Enter');
+        await wait(()=>dialog.open&&$('#launch-form'),'launch opens form only');
+        hotkey();
+        if(finder.open||ui.running.size)throw new Error('command or shortcut bypass');
+        dialog.close();await pause(60);
+      }
       if(boot.suite==='perf'){
         const stamps=[],area=$('#body'),distance=area.scrollHeight-area.clientHeight;
         const measure=new Promise(resolve=>{
@@ -106,6 +146,78 @@
           await shot('process');
         }
         setTheme('light');await shot('bill');
+        const beforeFind=ui.epoch;
+        hotkey();type('依模');
+        await wait(()=>$('#find-list [role=option]')?.textContent.includes('模拟构建'),'search recent task by label');
+        key('Enter');
+        await wait(()=>!finder.open&&ui.epoch>beforeFind&&historyPage.details?.row?.run_id===id&&$('#plot .series'),'task selection by stored ID');
+        const oldPlot=$('#plot'),cursor=historyPage.member;
+        await actions.refreshHistory();
+        await wait(()=>oldPlot.isConnected&&$('#plot')===oldPlot&&historyPage.member===cursor,'unchanged bill retains chart and process');
+        // Simulate a selected older run falling out of the capped index.
+        historyPage.list=[];
+        await actions.refreshHistory();
+        await wait(()=>historyPage.list[0]?.run_id===id&&historyPage.details?.row.run_id===id,'explicit receipt survives an index miss');
+        actions.historyMode('activity');
+        await wait(()=>$('#day-list .act-row[data-id] .strip')&&historyPage.report.series?.[id]?.length>0,'daily chart with real series');
+        const real=historyPage.report;
+        const last=real.series[id].at(-1);
+        if(last[0]<real.rows[0].elapsed_ms||last[2]!==19*1048576)throw new Error('timeline sample coordinates: '+JSON.stringify(last));
+        const event=real.rows[0];
+        if(!real.patterns[id]?.includes('growing')||!$('.act-amount small')?.title.includes('持续增长'))throw new Error('missing process trend on timeline');
+        result.checks.push('per-process growth survives a zero final memory total');
+        if(!(event.remaining>0)||event.resources.last_process_count!==0)throw new Error('distinct process snapshots');
+        const lifecycle={...event,resources:{last_process_count:0,complete:true}};
+        if(warningRow(lifecycle)||statusRow(lifecycle)!=='后来已退出')throw new Error('reported a departed process');
+        lifecycle.resources.last_process_count=null;
+        if(!warningRow(lifecycle)||statusRow(lifecycle)!=='末次未知')throw new Error('lost unknown final reading');
+        lifecycle.resources.last_process_count=1;
+        if(!warningRow(lifecycle)||statusRow(lifecycle)!=='末次仍运行')throw new Error('ignored last process');
+        if(!warningRow(event)||statusRow(event)!=='曾有增长')throw new Error('lost historical growth');
+        result.checks.push('first, last, unknown and departed process snapshots stay distinct');
+        const day=activity.day,nextDay=localDay(day,1);
+        const spans=[{start:day-1000,end:day},{start:day-600,end:day+1},{start:day,end:day},{start:nextDay,end:nextDay}];
+        if(visibleSlots(spans,day,nextDay).length!==2)throw new Error('day boundaries');
+        if(visibleSlots(spans,nextDay,localDay(nextDay,1)).length!==1)throw new Error('next day boundaries');
+        const gap=strip([[0,4],[6,null],[8,8],[10,9,true,true]],1);
+        if(gap.includes('L')||!gap.includes('circle'))throw new Error('line across missing sample');
+        const noDuration=activitySlot({started_at:new Date(day).toISOString(),elapsed_ms:null});
+        if(noDuration.end!==day||noDuration.known)throw new Error('unknown duration');
+        result.checks.push('time ranges, missing readings, gap markers and events');
+        actions.yesterday();
+        await wait(()=>!$('.act-row[data-id]'),'previous day excludes later events');
+        actions.tomorrow();
+        actions.activityZoom('full');
+        await wait(()=>$('.act-times')?.textContent.includes('24:00'),'local day ticks');
+        actions.activityZoom('fit');
+        const fake=[],series={};
+        for(const [i,[name,source,start,length,peak,files]] of [
+          ['前端依赖 · 检查','command',0,11,186,68],
+          ['Codex · 修复测试','codex',8,56,null,12],
+          ['Rust · 增量构建','command',24,19,645,187],
+          ['变更审查','orca',43,34,null,26],
+          ['集成测试','command',62,23,382,53],
+          ['打包 · Windows','command',89,14,256,116]
+        ].entries()){
+          const run_id='example-'+i;
+          const started_at=new Date(day+9*3600000+start*60000).toISOString();
+          fake.push({run_id,label:name,source,started_at,elapsed_ms:length*60000,outcome:'succeeded',
+            temp:{complete:true,logical_bytes:files*1048576},resources:peak?{growth_before_exit:i===2}:null});
+          if(peak)series[run_id]=Array.from({length:17},(_,j)=>[length*60000*j/16,Math.floor(peak*1048576*(i===2?(2+j)/18:(1+.21*Math.sin(j*.9+i)+.36*Math.sin(j*.24))/1.57)),Math.floor(files*1048576*Math.min(1,Math.ceil(j/3)/5)),false]);
+        }
+        historyPage.list=fake;
+        historyPage.report={rows:fake,series,found:6,patterns:{
+          'example-0':['stable'],'example-2':['growing'],'example-4':['declined'],'example-5':['variable']
+        }};
+        drawActivity();
+        await shot('timeline');
+        actions.dayFilter('abnormal');
+        await wait(()=>$$('.act-row[data-id]').length===1,'daily anomaly filter');
+        historyPage.report=real;
+        historyPage.list=real.rows;
+        actions.dayFilter('all');
+        $('.act-row[data-id]').click();
+        await wait(()=>historyPage.details?.row?.run_id===id&&$('#plot .series'),'timeline opens original trace');
         actions.measure();
         await wait(()=>$('#current .rank'),'live allocation ranking');
         await shot('ranking');
@@ -157,7 +269,7 @@
         if(!checked.comparable||checked.decrease_bytes!==0||checked.after_bytes!==132)throw new Error('cache retained size');
         result.checks.push('same bytes after restoration');
       }
-      if(!['live','perf','vault'].includes(boot.suite)){
+      if(['history','disk','cart'].includes(boot.suite)){
         if(ui.page!=='disk')openPage('disk');
         await wait(()=>$('.dropzone'),'disk shortcuts');
         if(await request('sample')!==null)throw new Error('sample active outside overview');
@@ -212,8 +324,10 @@
         if(!held||!$(`[data-mark="${held.key}"]`)?.disabled)throw new Error('missing protected item');
         actions.explainItem(held.key);
         await wait(()=>$('.rationale .facts'),'protected bytes and reasons');
-        dialog.close();await pause(80);
+        dialog.close();
         await actions.recycle(held.key);
+        if($('#approve'))throw new Error('protected confirmation exposed');
+        if(!$('#modal .notice'))throw new Error('missing rejection '+$('#modal-title')?.textContent);
         await wait(()=>$('#modal .notice')&&!$('#approve'),'protected item blocked');
         dialog.close();await pause(80);
         if(boot.suite==='cart'){
@@ -222,6 +336,8 @@
           if(!find('scratch.tmp')||checkbox('scratch.tmp').disabled)throw new Error('temporary item blocked '+find('scratch.tmp')?.block);
           if(find('__pycache__')?.grade!=='green'||find('logs')?.grade!=='amber')throw new Error('safety grading');
           result.checks.push('verified Python source and flat logs');
+          if(!checkbox('state').disabled||!checkbox('000007.log').disabled)throw new Error('database log exposed');
+          result.checks.push('database log and manifest tree blocked');
           await actions.probe(find('locked.tmp').key);
           await wait(()=>$('.holder code')?.textContent.includes('PID '),'Restart Manager identifies the holder');
           dialog.close();await pause(80);
@@ -259,10 +375,63 @@
           await actions.clearBasket();
           if(disk.basket.length||!$('#basket').hidden||$('[data-mark]:checked'))throw new Error('clear selection');
           result.checks.push('preview cancelled without a move');
+          // Test builds have no OS recycle call. A changed item must stop the
+          // batch before even reaching that boundary, consuming its ticket.
+          checkbox('scratch.tmp').click();checkbox('build.log').click();
+          await wait(()=>disk.basket.length===2,'fresh selection for revalidation');
+          await actions.previewBasket();
+          const changed=dialog.dataset.ticket;
+          if(!changed||!await request('test_lock',true))throw new Error('late conflict fixture');
+          $('#ack-batch').click();
+          $('#submit-batch').click();
+          await wait(()=>!dialog.dataset.busy&&$('#modal .notice')?.textContent.includes('项目已变化'),'new sharing conflict stops entire batch');
+          if(await request('test_lock',false))throw new Error('test lock retained');
+          const deniedAgain=await request('confirm',{ticket:changed,approved:true}).then(()=>false,()=>true);
+          if(!deniedAgain||disk.basket.length!==2)throw new Error('reused ticket or lost selection');
+          result.checks.push('changed ticket cannot be replayed');
+          dialog.close();
+          await actions.previewBasket();
+          $('#ack-batch').click();
+          $('#submit-batch').click();
+          await wait(()=>!dialog.dataset.busy&&$('#modal-title')?.textContent.includes('已移入回收站 0 项')&&
+            $$('.preview-items .warning').length===2&&$$('.preview-items .warning').every(el=>el.textContent.includes('测试版本已拦截')),'shell failures keep both entries for review');
+          dialog.close();
+          await wait(()=>!disk.job&&disk.basket.length===2,'rescan after refusal');
+          await actions.clearBasket();
           actions.viewMode('tree');
+        }
+        if(boot.suite==='history'){
+          hotkey();type('node_modules');
+          await wait(()=>$('#find-list [role=option]')?.textContent.includes('扫描结果'),'find existing scanned folder');
+          key('Enter');
+          await wait(()=>disk.mode==='list'&&disk.q==='node_modules'&&$$('.drow.line').length===1,'select scanned result without move');
+          disk.q='';actions.viewMode('tree');
         }
         await request('resize');await pause(150);
         await shot('space-small');
+      }
+      if(boot.suite==='tray'){
+        if(await request('tray'))throw new Error('unexpected opt-in');
+        result.checks.push('tray off by default');
+        await actions.toggleTray();
+        await wait(()=>trayState.on,'hidden test icon registered');
+        const fullWidth=innerWidth;
+        if(!await request('test_park'))throw new Error('not paused in notification area');
+        await wait(()=>ui.compact&&!ui.suspended&&innerWidth<450&&trayState.readings>0,'notification callback opens one compact window');
+        if($$('.mini-process').length>3)throw new Error('tray row budget');
+        // Do not capture the native readings. Keep only the synthetic processes.
+        clearTimeout(trayState.timer);
+        ui.suspended=true;trayState.sequence++;
+        const top=['Orca.exe','Code.exe','Codex.exe'].map(name=>rows.find(r=>r.name===name));
+        miniContent({...live.data,rows:top.sort((a,b)=>b.bytes-a.bytes)});
+        if($$('.mini-process').length!==3)throw new Error('missing synthetic readings');
+        if($('#mini').scrollHeight>$('#mini').clientHeight+1)throw new Error('mini clipped');
+        await shot('compact');
+        await actions.expandTray();
+        await wait(()=>!ui.compact&&!ui.suspended&&innerWidth===fullWidth,'restore size after compact');
+        await actions.toggleTray();
+        if(await request('tray'))throw new Error('still registered');
+        result.checks.push('unregister this window only');
       }
       if(boot.suite==='live') {
         await request('resize');await shot('small');

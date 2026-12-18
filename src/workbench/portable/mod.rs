@@ -294,20 +294,36 @@ pub fn history(op: &str, data: &Value, _: &Progress, _: Option<&Path>) -> Result
         return Ok(json!({"entries":[],"uncertain":0}));
     }
     if op == "history" {
-        let mut selected = Vec::new();
+        let mut selected = std::collections::BTreeMap::new();
+        let mut found = 0;
+        let mut truncated = false;
         let mut invalid = 0;
         match state(false) {
             Ok(path) => {
                 for e in fs::read_dir(path)
                     .map_err(|_| INVALID)?
-                    .take(4096)
-                    .flatten()
+                    .take(4097)
+                    .enumerate()
                 {
+                    if e.0 == 4096 {
+                        truncated = true;
+                        break;
+                    }
+                    let Ok(e) = e.1 else {
+                        invalid += 1;
+                        continue;
+                    };
                     let Some(id) = taskfoot::contracts::parse_id(&e.file_name()) else {
                         continue;
                     };
                     match load(id) {
-                        Ok(r) => selected.push((r.start.clone(), r.row())),
+                        Ok(r) => {
+                            found += 1;
+                            selected.insert((r.start.clone(), id), r);
+                            if selected.len() > 128 {
+                                selected.pop_first();
+                            }
+                        }
                         Err(_) => invalid += 1,
                     }
                 }
@@ -315,9 +331,31 @@ pub fn history(op: &str, data: &Value, _: &Progress, _: Option<&Path>) -> Result
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(_) => return Err(INVALID.into()),
         }
-        selected.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-        let rows = selected.iter().take(128).map(|e| &e.1).collect::<Vec<_>>();
-        return Ok(json!({"rows":rows,"found":selected.len(),"invalid":invalid}));
+        let rows: Vec<_> = selected.values().rev().map(Entry::row).collect();
+        let mut report =
+            json!({"rows":rows, "found":found, "invalid":invalid,"truncated":truncated||found>128});
+        if data["activity"] == true {
+            let mut series = std::collections::BTreeMap::new();
+            for r in selected.values() {
+                let points: Vec<_> = r
+                    .points
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let time = if p.after_exit {
+                            r.time.unwrap_or_default().saturating_add(p.offset_ms)
+                        } else {
+                            p.offset_ms
+                        };
+                        let bytes = p.temp.zip(p.work).and_then(|(t, w)| t.0.checked_add(w.0));
+                        (time, p.rss, bytes, i == 1 && r.points.len() == 128)
+                    })
+                    .collect();
+                series.insert(r.id, points);
+            }
+            report["series"] = json!(series);
+        }
+        return Ok(report);
     }
     let id = run_id(data)?;
     let entry = load(id).map_err(|_| INVALID)?;

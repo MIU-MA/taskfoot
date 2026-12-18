@@ -38,12 +38,11 @@ document.addEventListener('change',async e=>{
 async function previewBasket(){
   const d=modal('正在复核清单',loading('重新检查文件是否变化或正在使用…'));
   const requestId=request('prepare',{kind:'batch'});
-  let open=true;
-  d.addEventListener('close',()=>{open=false;request('cancel',requestId.id).catch(()=>{})},{once:true});
+  const active=trackModal(d,requestId);
   let value;
   try{value=await requestId}
-  catch(e){if(open)modal('这批项目暂时不能处理',`<p class="notice">${esc(e.message)}</p>`);return}
-  if(!open)return;
+  catch(e){if(active())modal('这批项目暂时不能处理',`<p class="notice">${esc(e.message)}</p>`);return}
+  if(!active())return;
   const r=value.review,n=r.approved.length;
   modal('核对回收清单',`<p class="prose">通过复核 ${n} / ${r.rows.length} 项 · 预计移入 ${size(r.bytes)}</p>
     <div class="preview-items">${r.rows.map(item=>`<div>
@@ -60,7 +59,7 @@ async function previewBasket(){
   const ack=$('#ack-batch'),button=$('#submit-batch');
   ack.onchange=()=>button.disabled=!ack.checked;
   button.onclick=async()=>{
-    if(!ack.checked||button.disabled||!open)return;
+    if(!ack.checked||button.disabled||!active()||!button.isConnected)return;
     button.disabled=true;ack.disabled=true;button.textContent='正在逐项处理…';
     d.dataset.busy='1';delete d.dataset.ticket;
     $$('[data-do=unmarkPreview]',d).forEach(b=>b.disabled=true);
@@ -102,12 +101,11 @@ async function holders(key){
   const r=getRow(key);
   if(!r)return;
   const d=modal('检查占用',loading('正在核对文件身份与占用进程…'));
-  let active=true;
   const task=request('probe',{key});
-  d.addEventListener('close',()=>{active=false;request('cancel',task.id).catch(()=>{})},{once:true});
+  const active=trackModal(d,task);
   try{
     const answer=await task;
-    if(!active)return;
+    if(!active())return;
     const list=answer.apps.map(app=>`<div class="split holder"><b class="selectable">${esc(app.name)}</b><code>PID ${num(app.pid).replaceAll(',','')}</code></div>`).join('');
     const status=answer.busy>0?`发现 ${answer.busy} 个文件正在被使用`:answer.exact?'本次未发现占用冲突':'未能完整核验';
     modal('占用进程',`<h3 class="selectable">${esc(r.name)}</h3>
@@ -116,7 +114,7 @@ async function holders(key){
       ${answer.files.length?`<details class="prose"><summary>冲突文件 · ${answer.files.length} 项</summary>${answer.files.map(path=>`<p class="selectable">${esc(path)}</p>`).join('')}</details>`:''}
       <p class="${answer.exact?'hint':'notice'}">${!answer.exact?'部分进程或文件未能确认，请保留。':''}这是检查时的快照。只列出系统返回的进程，不会结束它们。</p>
       <div class="modal-actions">${action('close','关闭')}</div>`);
-  }catch(e){if(active)modal('无法检查占用',`<p class="notice">${esc(e.message)}</p>`)}
+  }catch(e){if(active())modal('无法检查占用',`<p class="notice">${esc(e.message)}</p>`)}
 }
 
 function sunburst(map,list,w,h){
@@ -165,7 +163,12 @@ Object.assign(actions,{
   previewBasket,
   async clearBasket(){disk.basket=await request('empty_basket');paintBasket()},
   async unmarkPreview(key){
+    if(dialog.dataset.busy)return;
+    const session=dialog.session;
+    const approve=$('#submit-batch');
+    if(approve)approve.disabled=true;
     disk.basket=await request('unmark',{key});paintBasket();
+    if(!dialog.open||dialog.session!==session)return;
     if(!disk.basket.length){dialog.close();return}
     return previewBasket();
   },

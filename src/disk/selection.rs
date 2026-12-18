@@ -84,7 +84,9 @@ pub fn isolated(path: &Path, proof: &safety::Seal) -> Result<Pinned, &'static st
 
 pub(super) fn disposable(name: &str) -> bool {
     let name = name.to_lowercase();
-    !name.starts_with('.') && (name.ends_with(".tmp") || name.ends_with(".log"))
+    !name.starts_with('.')
+        && !super::rules::wal_log(&name)
+        && (name.ends_with(".tmp") || name.ends_with(".log"))
 }
 fn python(row: &SpaceRow) -> bool {
     row.path == "__pycache__" && row.bytecode && row.file_count > 0
@@ -135,6 +137,37 @@ pub fn restriction(row: &SpaceRow) -> Option<&'static str> {
     None
 }
 
+// The LocalAppData shortcut is for analysis. Browser and app profiles
+// contain mutable storage with misleading extensions. Allow only the
+// actual Temp child of the pinned local app-data directory, not a prefix.
+fn in_profile(base: &Root, local: &Path) -> bool {
+    let Ok(local) = ntfs::root(local) else {
+        return true;
+    };
+    if base.contains_id(local.node.id)
+        && !local
+            .node
+            .named("Temp", true, Access::Metadata)
+            .is_ok_and(|temp| base.contains_id(temp.id))
+    {
+        return true;
+    }
+    let mut last_appdata = false;
+    for component in base.path.iter() {
+        let name = component.to_string_lossy().to_lowercase();
+        if last_appdata && matches!(name.as_str(), "roaming" | "locallow")
+            || matches!(
+                name.as_str(),
+                "node_modules" | ".venv" | ".svn" | ".hg" | "indexeddb" | "leveldb" | "rocksdb"
+            )
+        {
+            return true;
+        }
+        last_appdata = name == "appdata";
+    }
+    false
+}
+
 pub fn scope_block(path: &Path) -> Option<&'static str> {
     let Ok(base) = ntfs::root(path) else {
         return Some(CHANGED);
@@ -157,7 +190,8 @@ pub fn scope_block(path: &Path) -> Option<&'static str> {
             | "recovery"
             | "system volume information"
             | "perflogs"
-    ) || !base.unmanaged()
+    ) || in_profile(&base, Path::new(&local))
+        || !base.unmanaged()
         || super::outside_state(&base.path, Path::new(&local)).is_err()
     {
         return Some(UNMANAGED);
@@ -270,4 +304,35 @@ pub fn directory(path: &Path, id: DirectoryId) -> Result<Pinned, &'static str> {
         path: node.path.clone(),
         _parent: node,
     })
+}
+
+#[test]
+fn redirected_local_data_only_allows_the_real_temp_child() {
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    super::directory_id(&target).unwrap();
+    let tree = target.join(format!("profile-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&tree).unwrap();
+    let identity = super::directory_id(&tree).unwrap();
+    let local = tree.join("relocated");
+    for (part, blocked) in [
+        ("relocated/Browser/User Data", true),
+        ("relocated/Temporary", true),
+        ("relocated/cache/Temp", true),
+        ("relocated/Temp", false),
+        ("relocated/Temp/node_modules/part", true),
+        ("relocated/Temp/sandbox", false),
+        ("AppData/Roaming/custom", true),
+        ("AppData/LocalLow/custom", true),
+        ("Downloads/sample", false),
+    ] {
+        let path = tree.join(part);
+        std::fs::create_dir_all(&path).unwrap();
+        assert_eq!(
+            in_profile(&ntfs::root(&path).unwrap(), &local),
+            blocked,
+            "{part}"
+        );
+    }
+    assert_eq!(super::directory_id(&tree).unwrap(), identity);
+    std::fs::remove_dir_all(&tree).unwrap();
 }

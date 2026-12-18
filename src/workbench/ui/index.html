@@ -7,12 +7,16 @@
   <title>TaskFoot</title>
   <link rel="stylesheet" href="/base.css">
   <link rel="stylesheet" href="/pages.css">
+  <link rel="stylesheet" href="/tools.css">
   <script src="/core.js" defer></script>
   <script src="/charts.js" defer></script>
   <script src="/live.js" defer></script>
   <script src="/disk.js" defer></script>
   <script src="/space.js" defer></script>
   <script src="/history.js" defer></script>
+  <script src="/timeline.js" defer></script>
+  <script src="/palette.js" defer></script>
+  <script src="/mini.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -22,8 +26,10 @@
         <path fill="currentColor" d="M3 5a2 2 0 0 1 2-2h23a1 1 0 0 1 .86 1.5L26 9a2 2 0 0 1-1.72 1H5a2 2 0 0 1-2-2zM8 14a1 1 0 0 1 1-1h12a1 1 0 0 1 .86 1.5l-2.7 4.5a2 2 0 0 1-1.7 1H9a1 1 0 0 1-1-1zM8 24a1 1 0 0 1 1-1h5.8a1 1 0 0 1 .84 1.54L12.7 29a2 2 0 0 1-1.67 1H9a1 1 0 0 1-1-1z"/>
       </svg>TaskFoot
     </div>
+    <button id="find-any" data-do="palette" title="快速查找 · Ctrl+K" aria-label="快速查找"></button>
     <nav aria-label="主导航"></nav>
     <footer>
+      <button id="tray-toggle" aria-label="最小化到托盘" role="switch" data-do="toggleTray" hidden></button>
       <div id="themes" aria-label="外观"></div>
       <button id="about" data-do="about"></button>
     </footer>
@@ -32,6 +38,8 @@
     <header id="head"></header>
     <div id="body"></div>
   </main>
+  <section id="mini" hidden aria-label="设备概况"></section>
+  <dialog id="palette" aria-label="快速查找"></dialog>
   <dialog id="modal" aria-labelledby="modal-title"></dialog>
   <div id="toast" role="status" aria-live="polite"></div>
 </body>

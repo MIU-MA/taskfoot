@@ -66,7 +66,7 @@ impl Monitor {
     pub fn reset(&mut self) {
         *self = Self::default();
     }
-    pub fn read(&mut self) -> Result<Value, String> {
+    pub fn read(&mut self, limit: usize) -> Result<Value, String> {
         if self.system.is_none() {
             self.system = Some(System::new().map_err(|_| "暂时读不到系统使用量")?);
         }
@@ -126,7 +126,7 @@ impl Monitor {
         rows.sort_unstable_by_key(|p| (std::cmp::Reverse(p.bytes), p.pid));
         let count = rows.len();
         let sum: u128 = rows.iter().map(|p| u128::from(p.bytes)).sum();
-        rows.truncate(2048);
+        rows.truncate(limit.min(2048));
         Ok(
             json!({"rows":rows,"count":count,"sum":sum,"total":sys.total_memory(),"used":sys.used_memory(),"cpu":warm.then(||sys.global_cpu_usage().clamp(0.,100.)),"cores":sys.cpus().len()}),
         )

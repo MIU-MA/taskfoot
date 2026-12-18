@@ -67,7 +67,7 @@ function age(v) {
     if(t>=n) return `${Math.floor(t/n)} ${unit}前`;
   return '刚刚';
 }
-const duration = v => !Number.isFinite(v)?'—': v<60000 ? `${+(v/1000).toFixed(1)} 秒` : `${Math.floor(v/60000)} 分 ${Math.floor((v/1000)%60)} 秒`;
+const duration = v => !Number.isFinite(v)?'—': v<60000 ? `${+(v/1000).toFixed(1)} 秒` : v%60000<1000 ? `${Math.floor(v/60000)} 分` : `${Math.floor(v/60000)} 分 ${Math.floor((v/1000)%60)} 秒`;
 const metric = v => size(v).replace(/ ([^ ]+)$/,' <small>$1</small>');
 const empty = (symbol,title,detail,buttons='') => `<div class="empty"><div class="empty-ico">${icon(symbol,27)}</div><h3>${esc(title)}</h3><p>${esc(detail)}</p>${buttons}</div>`;
 const loading = title => `<div class="loading"><i class="spinner"></i>${esc(title)}</div>`;
@@ -77,8 +77,15 @@ const heading = (title,left='',right='') => {
   $('#head').innerHTML=`<div class="headline"><h1>${esc(title)}</h1>${left}</div><div class="actions">${right}</div>`;
 };
 const launchBtn = () => action('launch','启动追踪','plus','primary');
-const views = {}, actions = {};
-const ui = {page:null, suspended:false, theme:boot.theme, running:new Set(), epoch:0};
+const views=Object.create(null);
+const actions=new Proxy(Object.create(null),{
+  set(dict,key,fn){
+    if(Object.hasOwn(dict,key))throw new Error('操作已注册 '+key);
+    dict[key]=fn;
+    return true;
+  }
+});
+const ui = {page:null, compact:false, suspended:false, theme:boot.theme, running:new Set(), epoch:0};
 const pending = new Map();
 let requestId=0,toastHandle;
 function request(op,data=null){
@@ -104,8 +111,26 @@ function toast(text,bad=false){
   toastHandle=setTimeout(()=>node.className='',bad?6200:3400);
 }
 const fail = err => toast(err?.message||String(err),true);
+// A native close event can be queued until after the next modal opens.
+// Only the current session may display an async result or confirm its ticket.
+function finishModal(d){
+  if(d.open)return;
+  if(d.session?.pending)request('cancel',d.session.pending).catch(()=>{});
+  if(d.dataset.ticket)request('dismiss').catch(()=>{});
+  delete d.dataset.ticket;
+  d.session=null;
+  d.replaceChildren();
+}
+function trackModal(d,task){
+  const session=d.session;
+  session.pending=task.id;
+  const done=()=>{if(session.pending===task.id)session.pending=null};
+  task.then(done,done);
+  return ()=>d.open&&d.session===session;
+}
 function modal(title,body,style=''){
   const d=$('#modal');
+  if(!d.open){finishModal(d);d.session={}}
   d.className=style;
   d.innerHTML=`<div class="modal-top"><h2 id="modal-title">${esc(title)}</h2>${btn('close','关闭','close','plain')}</div>${body}`;
   if(!d.open) d.showModal();

@@ -670,6 +670,7 @@ impl Scan<'_> {
     ) -> Frame {
         let mut entries = Vec::new();
         let mut incomplete = false;
+        let (mut current, mut database_files) = (false, false);
         if !self.expired(notes) {
             let listing = dir.entries(|entry| {
                 if self.expired(notes) {
@@ -697,6 +698,14 @@ impl Scan<'_> {
                 {
                     ecology = ecology.linked();
                 }
+                if entry.attrs & FILE_ATTRIBUTE_DIRECTORY == 0 {
+                    current |= name == "current";
+                    database_files |= name == "lock"
+                        || rules::manifest(&name)
+                        || name.ends_with(".sst")
+                        || name.ends_with(".ldb")
+                        || rules::wal_log(&name);
+                }
                 if name == "pg_version" {
                     group = Group::protected(&path, "postgres_data");
                 }
@@ -715,6 +724,11 @@ impl Scan<'_> {
                 notes.failure(err);
                 incomplete = true;
             }
+        }
+        // Only use entries from this directory. Do not follow a pointer
+        // stored inside CURRENT and do not probe outside this scan.
+        if current && database_files && !matches!(group, Group::Protected(..)) {
+            group = Group::protected(&path, "database");
         }
         // An unlisted sibling could be PG_VERSION. No descendant of an
         // incomplete listing can become a review candidate.

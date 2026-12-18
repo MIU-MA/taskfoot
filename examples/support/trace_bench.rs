@@ -58,7 +58,16 @@ fn observe(app: &App, handle: HANDLE, stress: bool) -> io::Result<()> {
 
 pub(super) fn run(gui: &Path, stress: bool) -> io::Result<()> {
     fixture::run(gui, |root, project, _, wrapper| {
-        App::start(gui, root, project, true)
+        App::start(gui, root, project, Page::History)
             .and_then(|a| observe(&a, wrapper.as_raw_handle(), stress))
+    })
+}
+
+pub(super) fn timeline(gui: &Path, stress: bool) -> io::Result<()> {
+    fixture::timeline(gui, stress, |root, project| {
+        let app = App::start(gui, root, project, Page::Timeline)?;
+        app.render()?;
+        app.counters("时间轴就绪")?;
+        app.close()
     })
 }

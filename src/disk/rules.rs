@@ -27,6 +27,20 @@ pub(super) fn project_marker(name: &str) -> bool {
     )
 }
 
+// Numbered logs can be database write-ahead logs, even when the user
+// selects a folder below the database's CURRENT / MANIFEST files.
+pub(super) fn wal_log(name: &str) -> bool {
+    name.strip_suffix(".log").is_some_and(|stem| {
+        (stem.len() >= 6 && stem.bytes().all(|b| b.is_ascii_digit()))
+            || stem.ends_with(".db")
+            || stem.ends_with(".wal")
+    })
+}
+pub(super) fn manifest(name: &str) -> bool {
+    name.strip_prefix("manifest-")
+        .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn sensitive(name: &str) -> Option<&'static str> {
     if name == ".git" {
         Some("git")
@@ -141,6 +155,8 @@ impl Group {
         let reason = match name {
             "src" if matches!(self, Self::Other) => Some("source"),
             "outputs" if !matches!(self, Self::Protected(..)) => Some("outputs"),
+            "leveldb" | "rocksdb" | "indexeddb" | "pg_wal" => Some("database"),
+            _ if name.ends_with(".leveldb") || name.ends_with(".rocksdb") => Some("database"),
             "docker" | "dockerdata" | "docker-data" | "docker-desktop" | "dockerdesktop"
             | "volumes" => Some("docker_data"),
             "node_modules" if matches!(self, Self::Other) => {
@@ -164,10 +180,25 @@ impl Group {
         ) {
             return Self::protected(parent, "virtual_disk");
         }
-        if name.ends_with(".db")
+        if wal_log(name)
+            || manifest(name)
+            || name.ends_with(".db")
             || matches!(
                 name.rsplit_once('.').map(|(_, ext)| ext),
-                Some("db3" | "mdb" | "accdb" | "mdf" | "ndf" | "ldf" | "duckdb" | "dbf" | "ibd")
+                Some(
+                    "ldb"
+                        | "sst"
+                        | "wal"
+                        | "db3"
+                        | "mdb"
+                        | "accdb"
+                        | "mdf"
+                        | "ndf"
+                        | "ldf"
+                        | "duckdb"
+                        | "dbf"
+                        | "ibd"
+                )
             )
             || name.contains(".db-")
             || name.contains(".sqlite")

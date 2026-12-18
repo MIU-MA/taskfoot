@@ -578,7 +578,7 @@ impl Root {
     // against already pinned directories without indexing their contents.
     pub(super) fn unmanaged(&self) -> bool {
         self.ancestors.iter().skip(1).chain([&self.node]).all(|node|{
-            [".git","PG_VERSION","Cargo.toml","package.json","pyproject.toml","go.mod","pom.xml"].iter().all(|name|{
+            [".git",".svn",".hg","PG_VERSION","CURRENT","Cargo.toml","package.json","pyproject.toml","go.mod","pom.xml"].iter().all(|name|{
                 matches!(node.named(name,false,Access::Metadata),Err(e) if e.kind()==io::ErrorKind::NotFound)
             })
         })

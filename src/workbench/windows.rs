@@ -153,7 +153,21 @@ pub fn reveal(path: &Path) -> Result<(), String> {
 const OPEN: &str =
     "无法扫描该位置。请选择有权限的本机 NTFS 子目录，避开盘根、主目录、系统目录和链接";
 const HISTORY: &str = "账单还没有写完，或记录无法安全读取";
-const BIN: &str = "系统未能回收此项。请检查占用和回收站设置，刷新后核对原位置";
+// Keep the final external call out of all test builds. A test can exercise
+// the full confirmation path, including failure, without touching the bin.
+fn send_to_bin(path: &Path) -> ResultData {
+    #[cfg(any(test, feature = "workbench-check"))]
+    {
+        let _ = path;
+        Err("测试版本已拦截系统回收请求".into())
+    }
+    #[cfg(not(any(test, feature = "workbench-check")))]
+    {
+        trash::delete(path)
+            .map_err(|_| "系统未能回收此项。请检查占用和回收站设置，刷新后核对原位置")?;
+        Ok(json!("recycled"))
+    }
+}
 pub struct Browse {
     root: PathBuf,
     inventory: Inventory,
@@ -348,8 +362,7 @@ impl Browse {
         let row = &self.inventory.space[index];
         let item = selection::for_recycle(&self.root, &self.inventory, index, p)?;
         if commit {
-            trash::delete(item.path()).map_err(|_| BIN)?;
-            return Ok(json!("recycled"));
+            return send_to_bin(item.path());
         }
         Ok(
             json!({"name":row.path,"path":item.path(),"bytes":row.logical_bytes(),"count":row.file_count,"archive":row.archive_bytes>0}),
@@ -394,8 +407,7 @@ pub fn manage(op: &str, id: Uuid, token: &str, cwd: Option<&Path>, commit: bool)
     if op == "discard" {
         let (path, proof) = desktop::isolated(id, token).map_err(|_| CHANGED)?;
         let held = selection::isolated(&path, &proof)?;
-        trash::delete(held.path()).map_err(|_| BIN)?;
-        return Ok(json!("recycled"));
+        return send_to_bin(held.path());
     }
     let (apply, expected) = match op {
         "hold" => (Manage::Hold(token.into()), "isolated"),
@@ -414,6 +426,9 @@ pub fn manage(op: &str, id: Uuid, token: &str, cwd: Option<&Path>, commit: bool)
 
 pub fn history(op: &str, data: &Value, p: &Progress, cwd: Option<&Path>) -> ResultData {
     if op == "history" {
+        if data["activity"] == true {
+            return desktop::activity(128).map_err(|_| HISTORY.into());
+        }
         return Ok(json!(desktop::recent(128).map_err(|_| HISTORY)?));
     }
     if op == "vault" {

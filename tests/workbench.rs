@@ -145,3 +145,45 @@ fn historical_folder_does_not_accept_a_replacement_with_the_same_name() {
     fs::create_dir(&first).unwrap();
     assert!(selection::directory(&first, id).is_err());
 }
+
+#[test]
+fn database_wal_files_and_manifests_are_not_disposable_logs() {
+    let t = Fixture::new();
+    let mut expected = 0u64;
+    for (path, len) in [
+        ("plain/000123.LOG", 5),
+        ("roll/user.wal.log", 8),
+        ("database/user.db.log", 3),
+        ("IndexedDB/app.log", 7),
+        ("web/foo.indexeddb.leveldb/session.tmp", 11),
+        ("leveldb/data.tmp", 2),
+        ("db/CURRENT", 1),
+        ("db/MANIFEST-000002", 2),
+        ("db/archive/copy.log", 41),
+        ("embedded/node_modules/pkg/CURRENT", 1),
+        ("embedded/node_modules/pkg/LOCK", 1),
+        ("embedded/node_modules/pkg/build.tmp", 100),
+        ("other/000006.ldb", 17),
+        ("binary/state.sst", 4),
+    ] {
+        expected += len as u64;
+        t.file(path, len);
+    }
+    let visible = t.file("ordinary/build.log", 26);
+    let v = t.view();
+    assert!(v.scan.complete);
+    assert_eq!(v.scan.protected_bytes, expected);
+    assert_eq!(v.scan.logical_bytes, expected + 26);
+    assert_eq!(v.scan.review_bytes, 0);
+    assert_eq!(v.insights.by_size.len(), 1);
+    assert_eq!(v.insights.by_size[0].path, "ordinary/build.log");
+    for row in &v.space {
+        assert_eq!(
+            selection::restriction(row).is_some(),
+            row.path != "ordinary",
+            "{}",
+            row.path
+        );
+    }
+    assert_eq!(fs::metadata(visible).unwrap().len(), 26);
+}

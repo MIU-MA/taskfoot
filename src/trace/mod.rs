@@ -318,11 +318,15 @@ pub(crate) fn load(history: &store::History) -> io::Result<Option<Trace>> {
 /// The timeline intentionally omits process names, PIDs and per-sample data.
 /// Bound the work on large histories. The selected task can still load a full trace.
 pub(crate) fn preview(history: &store::History) -> Option<Preview> {
-    let trace = read(history, 128 * 1024)
-        .ok()?
-        .or_else(|| live::read(history, &live::active(history)?))?;
+    let trace = preview_trace(history)?;
     let a = trace.summary();
     synopsis(&trace, &a)
+}
+
+pub(crate) fn preview_trace(history: &store::History) -> Option<Trace> {
+    read(history, 128 * 1024)
+        .ok()?
+        .or_else(|| live::read(history, &live::active(history)?))
 }
 
 pub(crate) fn synopsis(trace: &Trace, a: &Summary) -> Option<Preview> {
