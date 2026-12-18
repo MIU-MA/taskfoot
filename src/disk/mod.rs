@@ -1,9 +1,13 @@
+mod ecology;
 mod identity;
+pub use ecology::Insights;
 mod inventory;
+pub mod lockers;
 mod ntfs;
 mod profile;
 mod rules;
 pub mod safety;
+pub mod selection;
 pub(crate) mod settings;
 
 use crate::contracts::*;
@@ -279,6 +283,7 @@ fn observed(
 }
 
 struct Coverage {
+    insights: Insights,
     root: DirectoryId,
     allocation: Option<Allocation>,
     space_order: Option<&'static str>,
@@ -342,6 +347,7 @@ impl Notes {
 }
 
 struct Frame {
+    ecology: ecology::Kind,
     dir: Node,
     path: String,
     group: Group,
@@ -360,6 +366,9 @@ struct File {
     modified: i64,
     links: u32,
     hint: Hint,
+    ecology: ecology::Kind,
+    flat_log: bool,
+    pyc: bool,
 }
 
 // Every checked child is constrained to the root volume. Keep all 128 file-ID
@@ -370,6 +379,8 @@ struct Index {
     files: identity::Table<File>,
     classes: Classes,
     candidates: profile::Candidates,
+    top_files: profile::Candidates,
+    top_allocated: profile::Candidates,
 }
 
 #[derive(Default)]
@@ -397,6 +408,7 @@ impl Classes {
 }
 
 struct Scan<'a> {
+    interactive: bool,
     progress: Option<&'a Progress>,
     // None for manual scans. Zero keeps the default sampler name-free.
     run_file_limit: Option<usize>,
@@ -450,6 +462,7 @@ fn walk(
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let state = Scan {
+        interactive: matches!(selection, Selection::Interactive),
         progress,
         run_file_limit: match selection {
             Selection::Run(_, limit) => Some(limit),
@@ -474,7 +487,19 @@ fn walk(
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let mut frame = state.frame(root.node, ".".to_owned(), group, &mut totals);
+    let ecology = if state.interactive {
+        ecology::Kind::Other.inside(
+            &root
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase(),
+        )
+    } else {
+        ecology::Kind::Other
+    };
+    let mut frame = state.frame(root.node, ".".to_owned(), group, &mut totals, ecology);
     if let Selection::Run([_, tmp, work], _) = selection {
         let entries: Vec<_> = frame
             .entries
@@ -587,6 +612,7 @@ fn walk(
     }
     let entries = budget.max_entries - state.remaining.load(Relaxed);
     let mut coverage = Coverage {
+        insights: Insights::default(),
         root: root_id,
         allocation: space_top.map(|_| Allocation::default()),
         space_order: space_top.map(|_| {
@@ -634,7 +660,14 @@ impl Scan<'_> {
 
     // Each entry is reserved at enumeration. All threads share the same
     // atomic counter. Already-reserved ordinary files can still be measured.
-    fn frame(&self, dir: Node, path: String, mut group: Group, notes: &mut Notes) -> Frame {
+    fn frame(
+        &self,
+        dir: Node,
+        path: String,
+        mut group: Group,
+        notes: &mut Notes,
+        mut ecology: ecology::Kind,
+    ) -> Frame {
         let mut entries = Vec::new();
         let mut incomplete = false;
         if !self.expired(notes) {
@@ -660,6 +693,10 @@ impl Scan<'_> {
                     return true;
                 };
                 let name = entry.name.to_lowercase();
+                if self.interactive && name == ".git" && entry.attrs & FILE_ATTRIBUTE_DIRECTORY == 0
+                {
+                    ecology = ecology.linked();
+                }
                 if name == "pg_version" {
                     group = Group::protected(&path, "postgres_data");
                 }
@@ -685,6 +722,7 @@ impl Scan<'_> {
             group = Group::protected(&path, "incomplete_tree");
         }
         Frame {
+            ecology,
             dir,
             path,
             group,
@@ -799,7 +837,7 @@ impl Scan<'_> {
             }
             let path = rules::join(&frame.path, &entry.name);
             let group = frame.group.directory(&name, &path);
-            Some(self.frame(child, path, group, notes))
+            Some(self.frame(child, path, group, notes, frame.ecology.inside(&name)))
         } else {
             let bytes = child.standard.EndOfFile as u64;
             let group = frame.group.file(&frame.path, &entry.name, &name, bytes);
@@ -808,7 +846,7 @@ impl Scan<'_> {
             } else {
                 Hint::Unknown
             };
-            self.record(child, group, &frame.path, &entry.name, hint, notes);
+            self.record(child, group, frame, &entry.name, hint, notes);
             None
         }
     }
@@ -817,11 +855,12 @@ impl Scan<'_> {
         &self,
         node: Node,
         group: Group,
-        parent: &str,
+        frame: &Frame,
         name: &str,
         hint: Hint,
         notes: &mut Notes,
     ) {
+        let parent = frame.path.as_str();
         let links = node.standard.NumberOfLinks;
         let bytes = node.standard.EndOfFile as u64;
         let allocation = if self.space_top.is_some() {
@@ -842,11 +881,20 @@ impl Scan<'_> {
             files,
             classes,
             candidates,
+            top_files,
+            top_allocated,
         } = &mut *index;
         if let Some(first) = files.insert_or_existing(key, || {
             let tag = if links > 1 {
                 classes.intern(Group::protected(parent, "shared_file"))
             } else {
+                if self.interactive
+                    && !matches!(group, Group::Protected(..))
+                    && let Ok(used) = u64::try_from(allocation)
+                {
+                    top_files.consider(50, (bytes, used), key, parent, name);
+                    top_allocated.consider(50, (used, bytes), key, parent, name);
+                }
                 if let Some(limit) = self.run_file_limit {
                     if limit > 0
                         && !matches!(group, Group::Protected(..))
@@ -861,7 +909,11 @@ impl Scan<'_> {
                 }
                 classes.intern(group)
             };
+            let direct = self.interactive && !parent.contains('/');
             File {
+                ecology: frame.ecology,
+                flat_log: direct && selection::disposable(name),
+                pyc: direct && name.ends_with(".pyc"),
                 allocation,
                 compressed,
                 sparse,
@@ -910,6 +962,11 @@ impl Scan<'_> {
         result.skipped_entries = notes.skips.values().sum();
         let mut index = self.files.into_inner().expect("identity table poisoned");
         let candidates = std::mem::take(&mut index.candidates);
+        if self.interactive {
+            coverage.insights.by_size = std::mem::take(&mut index.top_files).ranked(&index);
+            coverage.insights.by_allocation =
+                std::mem::take(&mut index.top_allocated).ranked(&index);
+        }
         if self.run_file_limit.is_some() {
             if result.complete {
                 coverage.ranked = candidates.ranked(&index);
@@ -959,11 +1016,17 @@ impl Scan<'_> {
             if let Some(allocation) = &mut coverage.allocation {
                 allocation.observe(&file)?;
                 let category = &labels[file.group as usize];
+                if self.interactive {
+                    coverage.insights.observe(&file, category)?
+                }
                 if matches!(category, Group::Other) {
                     profile::add(&mut coverage.other_types, &file);
                 }
                 if let Some(&i) = selected.get(&file.branch) {
                     let row = &mut coverage.space[i];
+                    if self.interactive {
+                        row.slice(&file, category)
+                    }
                     row.stamp.observe(id, file.bytes, file.modified);
                     row.file_count += 1;
                     row.latest = Some(row.latest.unwrap_or(file.modified).max(file.modified));

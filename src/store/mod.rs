@@ -59,6 +59,9 @@ impl StateDir {
     fn open(id: Uuid, create: bool) -> io::Result<Self> {
         Self::in_area(Some(id), create, "runs")
     }
+    pub(crate) fn browser() -> io::Result<Self> {
+        Self::in_area(None, true, "WebView")
+    }
     pub(crate) fn connections(create: bool) -> io::Result<Self> {
         Self::in_area(None, create, "connections")
     }

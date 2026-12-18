@@ -16,6 +16,7 @@ pub(super) fn command(cli: &Path, root: &Path, project: &Path) -> Command {
     let mut cmd = Command::new(cli);
     cmd.current_dir(project)
         .env("LOCALAPPDATA", root)
+        .env("WEBVIEW2_USER_DATA_FOLDER", root.join("TaskFoot/WebView"))
         .env("TEMP", project)
         .env("TMP", project)
         .env("GIT_CEILING_DIRECTORIES", root)
@@ -109,6 +110,7 @@ pub(super) fn run(
     let registered = header
         .split_whitespace()
         .find_map(|s| Uuid::parse_str(s).ok());
+    let profile = crate::browser_data::Profile::new(&root)?;
     let observed = match registered {
         Some(run) => visit(&root, &project, run, &wrapper),
         None => Err(io::Error::other("启动时未取得样例编号")),
@@ -116,6 +118,7 @@ pub(super) fn run(
     let status = wrapper.wait()?;
     check(status.success(), "样例未正常结束")?;
     observed?;
+    profile.finish()?;
     let (run_id, len) = inspect(&cli, &root, &project)?;
     check(
         registered.is_some_and(|id| id.to_string() == run_id),

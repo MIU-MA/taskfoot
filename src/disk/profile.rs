@@ -190,8 +190,10 @@ pub struct OtherFile {
 
 /// Only returned to the caller of a same-pass, opt-in remeasurement.
 /// These names are never part of a stored trace or a manual inventory.
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct RankedFile {
+    #[serde(skip)]
+    pub(super) id: [u8; 16],
     pub path: String,
     pub kind: &'static str,
     pub logical_bytes: u64,
@@ -236,6 +238,7 @@ impl Candidates {
                     Group::Protected(..) => return None,
                 };
                 Some(RankedFile {
+                    id,
                     path,
                     kind,
                     logical_bytes: file.bytes,

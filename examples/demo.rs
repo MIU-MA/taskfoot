@@ -1,5 +1,7 @@
 //! Standalone black-box demo. Copy demo.exe next to taskfoot.exe, or run with cargo.
 use serde_json::Value;
+#[path = "support/browser_data.rs"]
+mod browser_data;
 use std::{
     env, fs, io,
     path::{Path, PathBuf},

@@ -43,20 +43,7 @@ fn remeasure(
     progress: Option<&disk::Progress>,
     ranking: Option<&mut FileRanking>,
 ) -> io::Result<Disk> {
-    let ctx = ledger::context(h)?;
-    if ctx.origin != source || ctx.codex_turns != turns {
-        return Err(ledger::invalid());
-    }
-    let owner = store::load(ctx.owner)?;
-    let registered = ledger::context(&owner)?;
-    if registered.owner != ctx.owner
-        || registered.origin != source
-        || registered.cwd != ctx.cwd
-        || registered.registration != ctx.registration
-        || registered.codex_turns != turns
-    {
-        return Err(ledger::invalid());
-    }
+    let (owner, registered) = ledger::observation_owner(h, source, turns)?;
     let dir = store::checked(&owner.start)?;
     let ids = [owner.start.home, owner.start.temp, registered.work];
     Ok(disk_sample(

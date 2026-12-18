@@ -12,6 +12,8 @@ use std::{
 #[derive(Debug, Serialize)]
 pub struct Inventory {
     #[serde(skip)]
+    pub insights: super::Insights,
+    #[serde(skip)]
     pub root_id: DirectoryId,
     pub schema_version: u32,
     pub attribution: &'static str,
@@ -27,7 +29,7 @@ pub struct Inventory {
 
 /// For default data streams only. A missing reading never contributes a
 /// fabricated zero. Keep the known subtotal separate when any reading fails.
-#[derive(Default, Clone, Copy, Debug, Serialize)]
+#[derive(Default, Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub struct Allocation {
     pub known_bytes: u64,
     pub unknown_files: u64,
@@ -89,6 +91,14 @@ impl Location {
 
 #[derive(Debug, Serialize)]
 pub struct SpaceRow {
+    #[serde(skip)]
+    pub parts: [u64; 4],
+    #[serde(skip)]
+    pub ecosystems: BTreeMap<&'static str, u64>,
+    #[serde(skip)]
+    pub(super) flat_logs: bool,
+    #[serde(skip)]
+    pub(super) bytecode: bool,
     pub allocated_bytes: Option<u64>,
     pub dependency_bytes: u64,
     pub archive_bytes: u64,
@@ -217,6 +227,10 @@ pub(super) fn rank(
                 }
             }
             SpaceRow {
+                parts: [0; 4],
+                ecosystems: BTreeMap::new(),
+                flat_logs: true,
+                bytecode: true,
                 allocated_bytes: usage[i].allocation.bytes(),
                 dependency_bytes: 0,
                 archive_bytes: 0,
@@ -424,6 +438,7 @@ impl Inventory {
         stats.elapsed_ms = started.elapsed().as_millis() as u64;
         stats.tool_memory = crate::memory::ToolMemory::current();
         Self {
+            insights: coverage.insights,
             root_id: coverage.root,
             schema_version: 1,
             space: coverage.space,

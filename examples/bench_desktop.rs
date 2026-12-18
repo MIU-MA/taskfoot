@@ -1,6 +1,8 @@
 //! Run only with trusted matching TaskFoot binaries. A new, non-input Windows
 //! desktop allows ordinary WM_PAINT delivery without interacting with the
 //! user's windows. Measure only processes created here.
+#[path = "support/browser_data.rs"]
+mod browser_data;
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -42,13 +44,17 @@ fn environment(root: &Path, data: &Path) -> Vec<u16> {
         .filter(|(k, _)| {
             !matches!(
                 k.to_string_lossy().to_ascii_uppercase().as_str(),
-                "TMP" | "TEMP" | "LOCALAPPDATA"
+                "TMP" | "TEMP" | "LOCALAPPDATA" | "WEBVIEW2_USER_DATA_FOLDER"
             )
         })
         .collect();
     for (name, p) in [("TEMP", data), ("TMP", data), ("LOCALAPPDATA", root)] {
         vars.push((OsString::from(name), p.as_os_str().to_owned()));
     }
+    vars.push((
+        "WEBVIEW2_USER_DATA_FOLDER".into(),
+        root.join("TaskFoot/WebView").into_os_string(),
+    ));
     vars.sort_by_cached_key(|(key, _)| key.to_string_lossy().to_uppercase());
     let mut block = Vec::new();
     for (name, value) in vars {
@@ -89,9 +95,9 @@ unsafe extern "system" fn find(hwnd: HWND, l: LPARAM) -> i32 {
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd, &mut pid);
         if pid == app.pid {
-            let mut class = [0; 64];
-            let n = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
-            if String::from_utf16_lossy(&class[..n as usize]) == "TaskFootDesktop" {
+            let mut label = [0; 90];
+            let n = GetWindowTextW(hwnd, label.as_mut_ptr(), label.len() as i32);
+            if n > 0 && String::from_utf16_lossy(&label[..n as usize]).starts_with("TaskFoot") {
                 app.hwnd = hwnd;
                 return 0;
             }
@@ -105,11 +111,13 @@ impl App {
         let mut block = environment(root, data);
         let mut command = OsString::from("\"");
         command.push(exe);
-        command.push(if tracking {
-            "\" --history"
+        if tracking {
+            command.push("\" --history");
         } else {
-            "\" --scan"
-        });
+            command.push("\" \"");
+            command.push(data);
+            command.push("\"");
+        }
         let mut command = wide(command);
         // SAFETY: all input strings, the environment and the startup
         // structure live through CreateProcessW. No handles are inherited.
@@ -163,12 +171,12 @@ impl App {
             let expected = if tracking {
                 "追踪中"
             } else {
-                "空间盘点"
+                "扫描结果"
             };
             while app.hwnd.is_null() || !app.title().ends_with(expected) {
                 check(
                     WaitForSingleObject(app.process, 0) == WAIT_TIMEOUT
-                        && start.elapsed() < Duration::from_secs(8),
+                        && start.elapsed() < Duration::from_secs(18),
                     "桌面窗口未成功启动",
                 )?;
                 EnumDesktopWindows(desktop, Some(find), &mut app as *mut _ as isize);
@@ -211,46 +219,9 @@ impl App {
             "窗口无法重绘",
         )
     }
-    fn scan(&self, click: bool) -> io::Result<u128> {
+    fn scan(&self) -> io::Result<u128> {
         let start = Instant::now();
-        // The first click exercises ordinary mouse focus and input services.
-        // All messages are sent to our newly created window on a private
-        // desktop. No foreground switching or global input injection.
-        if click {
-            let mut area = RECT::default();
-            let mut pid = 0;
-            unsafe {
-                check(
-                    GetWindowThreadProcessId(self.hwnd, &mut pid) != 0
-                        && pid == self.pid
-                        && WaitForSingleObject(self.process, 0) == WAIT_TIMEOUT
-                        && GetClientRect(self.hwnd, &mut area) != 0,
-                    "无法核实本轮窗口",
-                )?;
-                let dpi = GetDpiForWindow(self.hwnd) as i32;
-                let px = |n: i32| (n * dpi + 48) / 96;
-                let x = area.right - px(76);
-                let y = px(if area.bottom >= px(640) { 91 } else { 77 });
-                check(
-                    dpi > 0 && x > px(180) && y < area.bottom,
-                    "窗口过小，无法点击扫描",
-                )?;
-                let at = (x | (y << 16)) as isize;
-                check(
-                    PostMessageW(self.hwnd, WM_LBUTTONDOWN, 1, at) != 0
-                        && PostMessageW(self.hwnd, WM_LBUTTONUP, 0, at) != 0,
-                    "未接收扫描点击",
-                )?;
-            }
-        } else {
-            unsafe {
-                check(
-                    PostMessageW(self.hwnd, WM_KEYDOWN, VK_F5 as usize, 0) != 0,
-                    "测试窗口未接收 F5",
-                )?;
-                PostMessageW(self.hwnd, WM_KEYUP, VK_F5 as usize, 0);
-            }
-        }
+        self.refresh()?;
         let mut began = false;
         loop {
             let title = self.title();
@@ -268,6 +239,76 @@ impl App {
         }
         self.render()?;
         Ok(start.elapsed().as_millis())
+    }
+    fn refresh(&self) -> io::Result<()> {
+        let mut pid = 0;
+        // SAFETY: send F5 to our own matching live window on a non-input desktop.
+        unsafe {
+            check(
+                WaitForSingleObject(self.process, 0) == WAIT_TIMEOUT
+                    && GetWindowThreadProcessId(self.hwnd, &mut pid) != 0
+                    && pid == self.pid
+                    && PostMessageW(self.hwnd, WM_KEYDOWN, VK_F5 as usize, 0x003f0001) != 0
+                    && PostMessageW(self.hwnd, WM_KEYUP, VK_F5 as usize, 0xc03f0001u32 as isize)
+                        != 0,
+                "无法刷新测试窗口",
+            )
+        }
+    }
+    fn group(&self) -> io::Result<()> {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let mut sys = System::new().map_err(|_| io::Error::other("无法采样进程组"))?;
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_memory().without_tasks(),
+        );
+        let root = Pid::from_u32(self.pid);
+        let mut owned = std::collections::HashSet::from([root]);
+        loop {
+            let n = owned.len();
+            for (pid, p) in sys.processes() {
+                if p.parent().is_some_and(|parent| {
+                    owned.contains(&parent)
+                        && sys
+                            .process(parent)
+                            .is_some_and(|q| q.start_time() <= p.start_time())
+                }) {
+                    owned.insert(*pid);
+                }
+            }
+            if owned.len() == n {
+                break;
+            }
+        }
+        let (mut ws, mut commit, mut samples) = (0, 0, 0);
+        for pid in &owned {
+            // SAFETY: only query counters on read-only handles to observed descendants.
+            unsafe {
+                let process = OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
+                    0,
+                    pid.as_u32(),
+                );
+                if process.is_null() {
+                    continue;
+                }
+                let mut m = PROCESS_MEMORY_COUNTERS_EX::default();
+                if GetProcessMemoryInfo(process, (&raw mut m).cast(), size_of_val(&m) as u32) != 0 {
+                    ws += m.WorkingSetSize;
+                    commit += m.PrivateUsage;
+                    samples += 1;
+                }
+                CloseHandle(process);
+            }
+        }
+        println!(
+            "含 WebView2 共读到 {samples}/{} 个进程    工作集相加 {:.2} MiB（共享页可重复）   私有提交相加 {:.2} MiB",
+            owned.len(),
+            ws as f64 / 1048576.,
+            commit as f64 / 1048576.
+        );
+        Ok(())
     }
     fn counters(&self, stage: &str) -> io::Result<u64> {
         let mut m = PROCESS_MEMORY_COUNTERS_EX::default();
@@ -304,6 +345,7 @@ impl App {
                 GetGuiResources(self.process, GR_USEROBJECTS),
                 cpu as f64 / 10000.
             );
+            self.group()?;
             Ok(cpu)
         }
     }
@@ -320,13 +362,13 @@ impl App {
             );
         }
         thread::sleep(Duration::from_millis(300));
-        self.counters("打开，未激活")?;
+        self.counters("打开并完成初次扫描")?;
         let mut times = vec![];
         for i in 1..=repeat {
-            times.push(self.scan(i == 1)?);
+            times.push(self.scan()?);
             thread::sleep(Duration::from_millis(75));
             if i == 1 {
-                self.counters("鼠标点击后，扫描 1")?;
+                self.counters("刷新 1")?;
             } else if i == repeat || i % 10 == 0 {
                 self.counters(&format!("扫描 {i}"))?;
             }
@@ -334,10 +376,16 @@ impl App {
         let start = self.counters("静置前")?;
         thread::sleep(Duration::from_secs(5));
         let end = self.counters("静置后")?;
+        // SAFETY: minimize only this test window on the dedicated desktop.
+        unsafe {
+            ShowWindow(self.hwnd, SW_MINIMIZE);
+        }
+        thread::sleep(Duration::from_secs(6));
+        self.counters("最小化 6 秒后")?;
         let first = times[0];
         let median = mid(&mut times);
         println!(
-            "鼠标首轮 {first} ms    {repeat} 次中位数 {median:.1} ms    静置 5 秒 CPU 增量 {:.2} ms",
+            "刷新首轮 {first} ms    {repeat} 次中位数 {median:.1} ms    静置 5 秒 CPU 增量 {:.2} ms",
             (end - start) as f64 / 10000.
         );
         self.close()
@@ -524,7 +572,15 @@ fn main() -> io::Result<()> {
             File::create_new(dir.join(format!("chunk-{j}.js")))?.write_all(&[0; 128])?;
         }
     }
-    App::start(&exe, &root, &data, false)?.measure(repeat)?;
+    fs::create_dir(root.join("TaskFoot"))?;
+    let profile = browser_data::Profile::new(&root)?;
+    let start = Instant::now();
+    let app = App::start(&exe, &root, &data, false)?;
+    println!("启动至首轮扫描完成 {} ms", start.elapsed().as_millis());
+    app.measure(repeat)?;
+    drop(app);
+    profile.finish()?;
+    fs::remove_dir(root.join("TaskFoot"))?;
     if compare {
         check(
             directory_id(&data)? == sample

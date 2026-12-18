@@ -517,6 +517,29 @@ pub fn checks_text(review: &Review) -> String {
     }
     out
 }
+
+/// Require the same registration, origin and workspace as the receipt.
+pub(crate) fn observation_owner(
+    h: &History,
+    source: Source,
+    turns: bool,
+) -> io::Result<(History, Context)> {
+    let ctx = context(h)?;
+    if ctx.origin != source || ctx.codex_turns != turns {
+        return Err(invalid());
+    }
+    let owner = store::load(ctx.owner)?;
+    let registered = context(&owner)?;
+    if registered.owner != ctx.owner
+        || registered.origin != source
+        || registered.cwd != ctx.cwd
+        || registered.registration != ctx.registration
+        || registered.codex_turns != turns
+    {
+        return Err(invalid());
+    }
+    Ok((owner, registered))
+}
 /// A bounded receipt for interactive builds. Only a durable bill gets a
 /// desktop hint. Never resolve, launch or pass a path to another executable.
 pub fn receipt(b: &Bill) -> String {

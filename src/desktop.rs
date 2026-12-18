@@ -69,7 +69,7 @@ pub fn tracking(
 ) -> io::Result<(Row, Option<Box<Resources>>)> {
     let h = store::load(id)?;
     let mut row = crate::timeline::row(&h)?;
-    let data = crate::trace::for_history(&h, &row, now, Some(progress), None)
+    let data = crate::trace::for_history(&h, &row, now, Some(progress), now.then_some(8))
         .ok()
         .map(Box::new);
     if let Some(v) = &data
@@ -92,4 +92,74 @@ pub fn verify(id: Uuid) -> io::Result<Comparison> {
         Err("interrupted")
     };
     Ok(report::compare(id, h.report.as_ref(), after))
+}
+
+/// Private GUI subprocess. Reuse the CLI parser and create-only registration
+/// so a closed window cannot tear down the sampler or orphan redirected pipes.
+pub fn run_tracked(id: Uuid, args: Vec<std::ffi::OsString>) -> i32 {
+    let Some((crate::cli::Action::Run(label, mut spec, options), false)) = crate::cli::parse(args)
+    else {
+        return 2;
+    };
+    if options.watch.is_none() || !options.brief || id.get_version_num() != 4 {
+        return 2;
+    }
+    spec.run_id = id;
+    crate::command::run(label, spec, options)
+}
+
+/// Only a still-isolated cache with its original receipt can leave the vault.
+/// Plan verifies the layout, contents metadata, identities and sharing again.
+pub fn isolated(
+    id: Uuid,
+    key: &str,
+) -> io::Result<(std::path::PathBuf, crate::disk::safety::Seal)> {
+    let denied = || io::Error::from(io::ErrorKind::InvalidData);
+    let history = store::load(id)?;
+    let home = store::checked(&history.start)?;
+    let seals = home.read::<Vec<crate::disk::safety::Seal>>("receipts.json")?;
+    let proof = seals
+        .into_iter()
+        .find(|s| s.token(id) == key && s.held_at(&home.path, id))
+        .ok_or_else(denied)?;
+    if !decide(id, &Manage::Plan, None)
+        .map_err(|_| denied())?
+        .iter()
+        .any(|d| d.state == "isolated" && d.confirmation.as_deref() == Some(key))
+    {
+        return Err(denied());
+    }
+    Ok((home.path.join(format!("held-{key}")), proof))
+}
+
+/// Keep the web engine's own state separate from task records and reject
+/// redirects before handing a writable profile path to the system engine.
+pub fn browser_profile() -> io::Result<std::path::PathBuf> {
+    let dir = store::StateDir::browser()?;
+    let profile = dir.path.join("EBWebView");
+    match std::fs::create_dir(&profile) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    crate::disk::directory_id(&profile)?;
+    Ok(dir.path)
+}
+
+/// Historical identifiers, never a path supplied by the web page.
+pub fn task_location(
+    id: Uuid,
+    work: bool,
+) -> io::Result<(std::path::PathBuf, crate::contracts::DirectoryId)> {
+    let h = store::load(id)?;
+    let row = crate::timeline::row(&h)?;
+    if row.scope == "legacy_report" && !work {
+        return Ok((h.tmp, h.start.temp));
+    }
+    let (owner, registered) = crate::ledger::observation_owner(&h, row.source, row.codex_turns)?;
+    Ok(if work {
+        (owner.tmp.with_file_name("work"), registered.work)
+    } else {
+        (owner.tmp, owner.start.temp)
+    })
 }

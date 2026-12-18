@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>TaskFoot</title>
+  <link rel="stylesheet" href="/base.css">
+  <link rel="stylesheet" href="/pages.css">
+  <script src="/core.js" defer></script>
+  <script src="/charts.js" defer></script>
+  <script src="/live.js" defer></script>
+  <script src="/disk.js" defer></script>
+  <script src="/space.js" defer></script>
+  <script src="/history.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside id="rail">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <path fill="currentColor" d="M3 5a2 2 0 0 1 2-2h23a1 1 0 0 1 .86 1.5L26 9a2 2 0 0 1-1.72 1H5a2 2 0 0 1-2-2zM8 14a1 1 0 0 1 1-1h12a1 1 0 0 1 .86 1.5l-2.7 4.5a2 2 0 0 1-1.7 1H9a1 1 0 0 1-1-1zM8 24a1 1 0 0 1 1-1h5.8a1 1 0 0 1 .84 1.54L12.7 29a2 2 0 0 1-1.67 1H9a1 1 0 0 1-1-1z"/>
+      </svg>TaskFoot
+    </div>
+    <nav aria-label="主导航"></nav>
+    <footer>
+      <div id="themes" aria-label="外观"></div>
+      <button id="about" data-do="about"></button>
+    </footer>
+  </aside>
+  <main>
+    <header id="head"></header>
+    <div id="body"></div>
+  </main>
+  <dialog id="modal" aria-labelledby="modal-title"></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

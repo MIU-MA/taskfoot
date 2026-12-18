@@ -1,12 +1,21 @@
 [package]
 name = "taskfoot"
-version = "0.3.43"
+version = "0.3.44"
 edition = "2024"
 publish = false
 default-run = "taskfoot"
 
+[features]
+# Local visual smoke tests only. The distributed build has no screenshot API.
+workbench-check = []
+
 [[bin]]
 name = "taskfoot-gui"
+path = "src/workbench/main.rs"
+
+# Retain the existing Windows regression suite without shipping the GDI window.
+[[test]]
+name = "classic_gui"
 path = "src/gui/main.rs"
 
 [dependencies]
@@ -15,15 +24,28 @@ serde_json = "1"
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4", "v8", "serde"] }
 time = { version = "0.3", features = ["formatting", "parsing"] }
+wry = "0.58"
+tao = "0.38"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+trash = "5.4"
+rfd = { version = "0.18", default-features = false, features = ["gtk3"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+shlex = "2"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_UI_Shell","Win32_System_Com"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem",
-    "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_ProcessStatus",
+    "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_RestartManager",
     "Win32_System_Environment", "Win32_System_Console", "Win32_System_IO", "Win32_System_Time",
     "Win32_System_Ioctl", "Win32_System_SystemInformation", "Win32_System_WindowsProgramming",
     "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader",
     "Win32_System_Memory", "Win32_System_SystemServices", "Win32_Security_Authorization",
     "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Graphics_GdiPlus", "Win32_UI_WindowsAndMessaging",
     "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_DataExchange",
-    "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Controls",
+    "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Controls",
     "Win32_System_StationsAndDesktops"
 ] }

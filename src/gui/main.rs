@@ -1,4 +1,4 @@
-#![windows_subsystem = "windows"]
+#![cfg(windows)]
 
 mod actions;
 mod advice;

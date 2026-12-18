@@ -92,7 +92,7 @@ fn history(id: Uuid, verify: bool, json: bool) -> i32 {
     }
     0
 }
-fn run(label: String, spec: RunSpec, options: cli::RunOptions) -> i32 {
+pub(crate) fn run(label: String, spec: RunSpec, options: cli::RunOptions) -> i32 {
     let cli::RunOptions {
         cargo_target,
         brief,

@@ -574,6 +574,16 @@ pub(super) struct Root {
 }
 
 impl Root {
+    // Only used when reviewing a user-requested move. Check marker names
+    // against already pinned directories without indexing their contents.
+    pub(super) fn unmanaged(&self) -> bool {
+        self.ancestors.iter().skip(1).chain([&self.node]).all(|node|{
+            [".git","PG_VERSION","Cargo.toml","package.json","pyproject.toml","go.mod","pom.xml"].iter().all(|name|{
+                matches!(node.named(name,false,Access::Metadata),Err(e) if e.kind()==io::ErrorKind::NotFound)
+            })
+        })
+    }
+
     pub(super) fn contains_id(&self, id: DirectoryId) -> bool {
         self.node.id == id || self.ancestors.iter().any(|n| n.id == id)
     }

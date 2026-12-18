@@ -44,6 +44,8 @@ pub struct LocationProbe {
     /// the scan and the location has no shared files.
     pub busy_logical_bytes: Option<u64>,
     pub busy_examples: Vec<String>,
+    #[serde(skip)]
+    pub(crate) conflicts: Vec<(String, crate::contracts::DirectoryId)>,
     pub warnings: BTreeSet<&'static str>,
     #[serde(skip)]
     files: FileSet,
@@ -128,6 +130,9 @@ impl LocationProbe {
         let bytes = file.standard.EndOfFile as u64;
         if busy {
             self.conflict_lengths = self.conflict_lengths.saturating_add(bytes);
+            if self.conflicts.len() < 32 {
+                self.conflicts.push((rules::join(parent, name), file.id));
+            }
         }
         self.files
             .observe(file.id.file_id, bytes, file.basic.LastWriteTime);
