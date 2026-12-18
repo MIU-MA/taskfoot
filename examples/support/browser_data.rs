@@ -1,17 +1,22 @@
 //! Only for freshly created demo and benchmark profiles, never user history.
 use std::{
     fs, io,
-    os::windows::fs::MetadataExt,
+    os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    },
     path::{Path, PathBuf},
     thread,
     time::Duration,
 };
 use taskfoot::{
     contracts::{Budget, DirectoryId},
-    disk::{Progress, directory_id, inventory_with_space, safety},
+    disk::{directory_id, inventory_with_space},
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT,
+    GetFileInformationByHandle,
 };
 
 // Only the disposable WebView in the synthetic desktop demos gets this
@@ -24,7 +29,16 @@ pub fn temporary(root: &Path) -> PathBuf {
 // An empty scratch directory is normal. A longer run can leave a small
 // browser transfer cache. Do not recursively clear unrecognised entries,
 // even inside this benchmark's private directory.
-fn scratch_layout(dir: &Path) -> io::Result<bool> {
+struct Transfers {
+    folders: Vec<(PathBuf, DirectoryId)>,
+    files: Vec<PathBuf>,
+}
+
+fn scratch_layout(dir: &Path) -> io::Result<Option<Transfers>> {
+    let mut known = Transfers {
+        folders: Vec::new(),
+        files: Vec::new(),
+    };
     // The only non-default attribute seen on transfer files is HIDDEN.
     // Reject read-only, system, encrypted, reparse and all unknown flags.
     let folder = |path: &Path| -> io::Result<bool> {
@@ -32,12 +46,12 @@ fn scratch_layout(dir: &Path) -> io::Result<bool> {
         Ok(bits & !FILE_ATTRIBUTE_ARCHIVE == FILE_ATTRIBUTE_DIRECTORY)
     };
     if !folder(dir)? {
-        return Ok(false);
+        return Ok(None);
     }
     for part in fs::read_dir(dir)? {
         let part = part?;
         if !folder(&part.path())? {
-            return Ok(false);
+            return Ok(None);
         }
         let name = part.file_name();
         let Some((pid, serial)) = name
@@ -45,15 +59,17 @@ fn scratch_layout(dir: &Path) -> io::Result<bool> {
             .and_then(|s| s.strip_prefix("msedgeedge_BITS_"))
             .and_then(|s| s.split_once('_'))
         else {
-            return Ok(false);
+            return Ok(None);
         };
         if ![pid, serial]
             .into_iter()
             .all(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
         {
-            return Ok(false);
+            return Ok(None);
         }
-        directory_id(&part.path())?;
+        known
+            .folders
+            .push((part.path(), directory_id(&part.path())?));
         for file in fs::read_dir(part.path())? {
             let file = file?;
             let bits = file.metadata()?.file_attributes();
@@ -66,11 +82,68 @@ fn scratch_layout(dir: &Path) -> io::Result<bool> {
                     .and_then(|s| s.strip_suffix(".tmp"))
                     .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_hexdigit()))
             {
-                return Ok(false);
+                return Ok(None);
             }
+            known.files.push(file.path());
         }
     }
-    Ok(true)
+    Ok(Some(known))
+}
+
+// Zero-length files are deliberately absent from the space ranking. Verify
+// each known private transfer directly, including sharing and hard links.
+impl Transfers {
+    fn remove(self, dir: &Path, expected: DirectoryId) -> io::Result<bool> {
+        let safe = || -> io::Result<bool> {
+            if directory_id(dir)? != expected {
+                return Ok(false);
+            }
+            for (path, id) in &self.folders {
+                if directory_id(path)? != *id {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        };
+        if !safe()? {
+            return Ok(false);
+        }
+        for path in &self.files {
+            let f = match fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)
+            {
+                Ok(file) => file,
+                Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) => return Ok(false),
+                Err(e) => return Err(e),
+            };
+            let mut info = BY_HANDLE_FILE_INFORMATION::default();
+            // SAFETY: the file is open for this call, and info is writable.
+            if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if info.nNumberOfLinks != 1
+                || info.dwFileAttributes
+                    & !(FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_HIDDEN)
+                    != 0
+            {
+                return Err(io::Error::other("测试传输文件发生变化，保留原样"));
+            }
+        }
+        if !safe()? {
+            return Ok(false);
+        }
+        for path in &self.files {
+            fs::remove_file(path)?;
+        }
+        for (path, _) in self.folders {
+            fs::remove_dir(path)?;
+        }
+        fs::remove_dir(dir)?;
+        Ok(true)
+    }
 }
 
 pub struct Profile {
@@ -79,6 +152,7 @@ pub struct Profile {
     id: DirectoryId,
     root: DirectoryId,
     scratch: DirectoryId,
+    browser: DirectoryId,
     cache_new: bool,
 }
 impl Profile {
@@ -88,6 +162,10 @@ impl Profile {
         let checked = directory_id(&home)?;
         fs::create_dir(&path)?;
         let id = directory_id(&path)?;
+        // Register the browser folder before the runtime starts. A replacement
+        // at this path is never part of our scratch data.
+        let browser = path.join("EBWebView");
+        fs::create_dir(&browser)?;
         let temp = temporary(root);
         fs::create_dir(&temp)?;
         Ok(Self {
@@ -96,6 +174,7 @@ impl Profile {
             id,
             root: directory_id(root)?,
             scratch: directory_id(&temp)?,
+            browser: directory_id(&browser)?,
             cache_new: !root.join("Microsoft").try_exists()?,
         })
     }
@@ -103,8 +182,11 @@ impl Profile {
         let parent = self.path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         let error = || io::Error::other("测试 WebView 目录发生变化，保留原样");
         let temp = self.path.join(TEMP);
+        let root = parent.parent().ok_or_else(error)?;
+        let browser = self.path.join("EBWebView");
         let verified = |removed: bool| -> io::Result<()> {
-            if directory_id(parent)? != self.home
+            if directory_id(root)? != self.root
+                || directory_id(parent)? != self.home
                 || directory_id(&self.path)? != self.id
                 || if removed {
                     temp.try_exists()?
@@ -118,9 +200,15 @@ impl Profile {
         };
         // The browser may flush cache files for a moment after WM_CLOSE.
         let mut removed = false;
+        let mut browser_removed = false;
         for _ in 0..40 {
             thread::sleep(Duration::from_millis(200));
             verified(removed)?;
+            let pinned =
+                taskfoot::disk::selection::directory(&self.path, self.id).map_err(|_| error())?;
+            if !browser_removed && directory_id(&browser)? != self.browser {
+                return Err(error());
+            }
             if fs::read_dir(&self.path)?
                 .any(|e| !e.is_ok_and(|e| e.file_name() == "EBWebView" || e.file_name() == TEMP))
             {
@@ -131,33 +219,25 @@ impl Profile {
                 continue;
             }
             if !removed {
-                if !scratch_layout(&temp)? {
-                    return Err(error());
-                }
-                if let Some(i) = v.space.iter().position(|r| r.path == TEMP) {
-                    let probe = safety::probe_location(&self.path, &v, i, &Progress::default());
-                    if probe.warnings.iter().any(|&w| w != "special_attributes")
-                        || probe.busy_files > 0
-                    {
-                        continue;
-                    }
-                } else if fs::read_dir(&temp)?.next().is_some() {
-                    return Err(error());
-                }
+                let transfers = scratch_layout(&temp)?.ok_or_else(error)?;
                 verified(false)?;
-                fs::remove_dir_all(&temp)?;
+                if !transfers.remove(&temp, self.scratch)? {
+                    continue;
+                }
                 removed = true;
             }
             verified(true)?;
-            let browser = self.path.join("EBWebView");
-            if browser.try_exists()? {
-                directory_id(&browser)?;
+            if !browser_removed {
+                if directory_id(&browser)? != self.browser {
+                    return Err(error());
+                }
                 if fs::remove_dir_all(&browser).is_err() {
                     continue;
                 }
+                browser_removed = true;
             }
+            drop(pinned);
             if fs::remove_dir(&self.path).is_ok() {
-                let root = parent.parent().ok_or_else(error)?;
                 if directory_id(root)? != self.root {
                     return Err(error());
                 }

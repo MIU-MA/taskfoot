@@ -63,7 +63,7 @@ pub struct Lane {
 }
 
 impl Lane {
-    pub fn start(proxy: EventLoopProxy<Notice>) -> Self {
+    pub fn start(proxy: EventLoopProxy<Notice>, session: Uuid) -> Self {
         let (tx, rx) = mpsc::sync_channel::<Job>(3);
         let active = Busy::default();
         let running = active.clone();
@@ -77,12 +77,19 @@ impl Lane {
                     service.handle(call, &progress, &proxy)
                 };
                 running.lock().unwrap().remove(&id);
-                if proxy.send_event(Notice::Return(id, value)).is_err() {
+                if proxy
+                    .send_event(Notice::Return(session, id, value))
+                    .is_err()
+                {
                     break;
                 }
             }
         });
         Self { tx, active }
+    }
+    #[cfg(windows)]
+    pub fn busy(&self) -> bool {
+        !self.active.lock().is_ok_and(|active| active.is_empty())
     }
     pub fn send(&self, call: Call) -> bool {
         // Register before queueing. Cancel must also reach a request waiting

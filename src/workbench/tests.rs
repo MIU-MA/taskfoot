@@ -3,6 +3,10 @@ use super::*;
 fn switches_resolve_to_the_expected_page_only() {
     let parse = |args: &[&str]| startup(&args.iter().map(OsString::from).collect::<Vec<_>>());
     assert_eq!(parse(&[]).unwrap()["page"], "live");
+    assert_eq!(parse(&[]).unwrap()["lite"], cfg!(windows));
+    assert_ne!(parse(&["--dark", "--full"]).unwrap()["lite"], true);
+    assert_eq!(parse(&["--lite"]).is_some(), cfg!(windows));
+    assert!(parse(&["--lite", "--full"]).is_none());
     assert_eq!(parse(&["--scan"]).unwrap()["page"], "disk");
     assert_eq!(parse(&["--dark", "--history"]).unwrap()["theme"], "dark");
     let timeline = parse(&["--light", "--timeline"]).unwrap();
@@ -32,9 +36,42 @@ fn switches_resolve_to_the_expected_page_only() {
             parse(&["--light", r#"D:\中文 空格"#]).unwrap()["page"],
             "disk"
         );
+        let dir = r"D:\中文 空格";
+        let quick = parse(&["--light", "--lite", dir]).unwrap();
+        assert_eq!(quick["lite"], true);
+        assert_eq!(quick["theme"], "light");
+        assert_eq!(quick["path"], dir);
+        assert_ne!(parse(&[dir]).unwrap()["lite"], true);
+        assert!(parse(&["--lite", "relative"]).is_none());
         for invalid in [r"\\host\share", r"\\?\D:\foo", r"D:\foo\..\bar"] {
-            assert!(parse(&[invalid]).is_none())
+            assert!(parse(&[invalid]).is_none());
+            assert!(parse(&["--lite", invalid]).is_none())
         }
+    }
+}
+#[test]
+#[cfg(windows)]
+fn picker_inserts_one_path_and_never_shell_syntax() {
+    use std::path::Path;
+    let file = Path::new(r"D:\演示 程序\a & b.exe");
+    let command = quoted_program(file).unwrap();
+    let split = platform::split(&command).unwrap();
+    assert_eq!(split, [file.as_os_str()]);
+    for name in [r#"D:\wrong".exe"#, r"D:\test.cmd", "bad.exe", "D:\\a\n.exe"] {
+        assert!(quoted_program(Path::new(name)).is_err())
+    }
+}
+#[test]
+#[cfg(windows)]
+fn web_fallback_preserves_appearance_but_does_not_replay_an_action() {
+    let state = json!({"entry":"launch","path":"example","page":"disk","tray":true,"theme":"dark"});
+    let fallback = home_after_error(&state);
+    assert_eq!(fallback["theme"], "dark");
+    assert_eq!(fallback["tray"], true);
+    assert_eq!(fallback["lite"], true);
+    assert_eq!(fallback["web_error"], true);
+    for key in ["path", "entry", "run", "bill"] {
+        assert!(fallback.get(key).is_none());
     }
 }
 #[test]

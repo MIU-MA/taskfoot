@@ -13,6 +13,11 @@ $('nav').innerHTML=Object.entries(names).map(([id,name])=>`<button data-do="nav"
 $('#about').innerHTML=`${icon('info',15)}使用帮助<span>v${esc(boot.version)}</span>`;
 $('#about').title='使用帮助';
 setTheme(boot.theme);
+if(boot.platform==='windows'){
+  $('#lite-home').hidden=false;
+  $('#lite-home').innerHTML=`${icon('home',15)}<span>轻量首页</span><kbd>F6</kbd>`;
+  if(boot.tray)request('tray').then(showTray).catch(fail);
+}
 
 window.taskfootEvent = msg=>{
   if(msg.event){
@@ -21,6 +26,7 @@ window.taskfootEvent = msg=>{
       if(!msg.enabled)toast('托盘暂不可用，已回到工作台',true);
       return;
     }
+    if(msg.event==='light_home')actions.liteHome().catch(fail);
     if(msg.event==='refresh'&&!ui.compact&&!document.querySelector('dialog[open]'))actions.refresh();
     if(msg.event==='suspend'){
       ui.suspended=msg.value;
@@ -68,6 +74,7 @@ document.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!e.isComposing){
     e.preventDefault();actions.palette();return;
   }
+  if(e.key==='F6'&&boot.platform==='windows'){e.preventDefault();if(!e.repeat)actions.liteHome().catch(fail);return}
   if(e.key==='F1'){e.preventDefault();actions.about();return}
   if(e.key==='Escape'&&disk.job){e.preventDefault();actions.stopScan();return}
   if((e.ctrlKey||e.metaKey)&&ui.page==='disk'){
@@ -84,12 +91,22 @@ document.addEventListener('keydown',e=>{
   if(!e.target.matches?.('input,textarea,select')&&e.key==='Backspace'&&ui.page==='disk'){e.preventDefault();actions.up()}
 });
 const dialog=$('#modal');
+const examplePlans=new WeakMap();
 dialog.addEventListener('cancel',e=>{if(dialog.dataset.busy)e.preventDefault()});
 dialog.addEventListener('close',()=>finishModal(dialog));
 Object.assign(actions,{
   refresh(){if(ui.page==='disk'){if($('#crumbs')&&!disk.job)actions.rescan()}else if(ui.page==='history')actions.refreshHistory();else if(ui.page==='vault')actions.refreshVault();else tick()},
   nav(name){if(name!==ui.page)openPage(name)},
   theme:setTheme,
+  async liteHome(){
+    if(boot.platform!=='windows'||ui.compact||ui.suspended||document.querySelector('dialog[open]'))return;
+    if(disk.job)return toast('正在盘点，完成或停止后再回首页');
+    if(disk.basket.length)return toast('请先处理或清空磁盘页的已选清单。清空只会取消勾选。');
+    if($('#lite-home').disabled)return;
+    $('#lite-home').disabled=true;
+    try{await request('home',ui.theme)}
+    finally{$('#lite-home').disabled=false}
+  },
   close(){if(!dialog.dataset.busy)dialog.close()},
   about(){
     modal('开始使用 TaskFoot',`
@@ -103,20 +120,47 @@ Object.assign(actions,{
   },
   launch(){
     const root=boot.cwd||'';
-    modal('启动并追踪命令',`<form class="form" id="launch-form" autocomplete="off">
-      <label class="field">程序与参数<input name="command" required autofocus spellcheck="false" maxlength="12000" class="mono" placeholder="${boot.platform==='windows'?'例如 node.exe demo.js':'例如 python3 demo.py'}"></label>
-      <label class="field">工作目录<span class="inline"><input name="cwd" required spellcheck="false" value="${esc(root)}">${btn('browseCwd','选择工作目录','folder')}</span></label>
+    const windows=boot.platform==='windows';
+    modal('追踪一次任务',`<form class="form" id="launch-form" autocomplete="off">
+      <section class="form" id="launch-editor">
+      ${windows?`<div class="inline">${action('fillExample','填入示例','play','tight')}<span class="hint">首次使用？用内置程序体验一次，约 10 秒。</span></div>`:''}
+      <label class="field">工作目录<span class="inline"><input name="cwd" required spellcheck="false" value="${esc(root)}">${action('browseCwd','选文件夹','folder')}</span></label>
+      <label class="field">要运行的程序和参数<span class="inline"><input name="command" required autofocus spellcheck="false" maxlength="12000" class="mono" placeholder="${windows?'例如 node.exe demo.js':'例如 python3 demo.py'}">${windows?action('browseProgram','选程序','folder'):''}</span></label>
       <div class="form-row"><label class="field">任务名<input name="label" placeholder="选填，方便以后查找" maxlength="80"></label>
       <label class="field">${boot.platform==='windows'?'退出后观察':'结束后等待'}<select name="watch">${[2,5,10,30,60,120,300,600].map(n=>`<option value="${n}" ${n===10?'selected':''}>${n>=60?n/60+' 分钟':n+' 秒'}</option>`).join('')}</select></label></div>
-      <p class="hint">请使用可信的非交互程序。脚本需写明解释器，含空格的路径用双引号包住。任务在后台执行，没有终端，关闭窗口后仍会继续。</p>
+      <p class="hint">仅运行你信任且无需交互的程序。脚本需写明解释器，含空格的路径用双引号包住。没有终端，关窗或返回首页后仍会继续。</p>
+      </section>
+      ${windows?`<section id="example-plan" tabindex="-1" hidden>
+        <div class="plan-card">
+          <div class="split"><strong>内置内存示例</strong><span>约 10 秒</span></div>
+          <svg viewBox="0 0 372 90" role="img" aria-label="预期变化，分两次各申请 8 MiB，随后释放">
+            <path d="M4 68H95V45H186V22H277V68H368" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+            <g text-anchor="middle" fill="currentColor" font-size="12"><text x="140" y="36">+8 MiB</text><text x="231" y="14">+16 MiB</text></g>
+            <g text-anchor="middle" fill="var(--muted)" font-size="12"><text x="46" y="87">开始</text><text x="182" y="87">分两次申请</text><text x="323" y="87">释放内存</text></g>
+          </svg>
+        </div>
+        <p class="prose">这是示例的分配计划。点「开始追踪」运行 TaskFoot 自带的程序，结束后看账单里的实测曲线。</p>
+        <p class="hint">示例不会写入测试文件。追踪器会保留本地账单和空的任务目录。</p>
+        <div class="split">${action('showExampleDetails','查看命令与设置','','plain')}${action('customLaunch','换成自己的程序','','plain')}</div>
+      </section>`:''}
       <p class="notice dialog-error" hidden></p>
       <div class="modal-actions">${action('close','取消')}<button class="btn primary" type="submit">${icon('play',15)}开始追踪</button></div>
     </form>`);
     const form=$('#launch-form');
+    const example=$('[data-do=fillExample]',form);
+    if(example)form.elements.command.oninput=()=>{example.disabled=!!form.elements.command.value.trim()};
     form.onsubmit=async e=>{
       e.preventDefault();
       if(dialog.dataset.busy)return;
-      const data=Object.fromEntries(new FormData(form)); data.watch=Number(data.watch);
+      const data=Object.fromEntries(new FormData(form)),plan=examplePlans.get(form);
+      if(plan&&Object.entries(plan.approved).some(([key,value])=>data[key]!==value)){
+        actions.showExampleDetails();
+        const error=$('.dialog-error',form);
+        error.textContent='设置已变化，请先核对程序和参数。';
+        error.hidden=false;
+        return;
+      }
+      data.watch=Number(data.watch);
       const submit=$('[type=submit]',form);
       submit.disabled=true;dialog.dataset.busy='1';
       try{
@@ -129,6 +173,49 @@ Object.assign(actions,{
         p.textContent=err.message;p.hidden=false;
       }finally{submit.disabled=false;delete dialog.dataset.busy}
     };
+  },
+  async browseProgram(){
+    const field=$('#launch-form input[name=command]');
+    if(!field)return;
+    const program=await request('pick_program');
+    if(program&&field.isConnected){
+      field.value=program+' ';
+      field.dispatchEvent(new Event('input'));
+      field.focus();field.setSelectionRange(field.value.length,field.value.length);
+    }
+  },
+  async fillExample(){
+    const form=$('#launch-form');
+    if(!form||form.elements.command.value.trim()||dialog.dataset.busy)return;
+    const demo=await request('example');
+    if(!form?.isConnected||!demo||form.elements.command.value.trim())return;
+    const before=Object.fromEntries(new FormData(form));
+    form.elements.command.value=demo;
+    form.elements.command.dispatchEvent(new Event('input'));
+    if(!form.elements.label.value)form.elements.label.value='内存体验';
+    form.elements.watch.value='2';
+    if(!form.reportValidity())return;
+    $('.dialog-error',form).hidden=true;
+    examplePlans.set(form,{before,approved:Object.fromEntries(new FormData(form))});
+    $('#launch-editor',form).hidden=true;
+    const preview=$('#example-plan',form);
+    preview.hidden=false;
+    preview.focus();
+  },
+  showExampleDetails(){
+    const form=$('#launch-form');
+    if(!form||!examplePlans.has(form)||dialog.dataset.busy)return;
+    examplePlans.delete(form);
+    $('#example-plan',form).hidden=true;
+    $('#launch-editor',form).hidden=false;
+    form.elements.command.focus();
+  },
+  customLaunch(){
+    const form=$('#launch-form'),plan=examplePlans.get(form);
+    if(!plan||dialog.dataset.busy)return;
+    for(const [name,value] of Object.entries(plan.before))form.elements[name].value=value;
+    form.elements.command.dispatchEvent(new Event('input'));
+    actions.showExampleDetails();
   },
   async browseCwd(){
     const path=await request('pick');
@@ -175,3 +262,5 @@ async function reviewAction(data,onDone) {
   };
 }
 openPage(boot.page,boot.path||{run:boot.run,bill:boot.bill,mode:boot.mode});
+if(boot.entry==='launch')actions.launch();
+if(boot.entry==='palette')actions.palette();

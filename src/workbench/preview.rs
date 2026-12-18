@@ -45,7 +45,7 @@ pub fn exercise(suite: &str, keep: bool) -> io::Result<()> {
     use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::*};
     if !matches!(
         suite,
-        "history" | "live" | "vault" | "perf" | "disk" | "cart" | "tray"
+        "history" | "live" | "vault" | "perf" | "disk" | "cart" | "tray" | "home" | "starter"
     ) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -61,7 +61,9 @@ pub fn exercise(suite: &str, keep: bool) -> io::Result<()> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     fs::create_dir(&home)?;
-    let profile = browser_data::Profile::new(&state)?;
+    let profile = (suite != "home")
+        .then(|| browser_data::Profile::new(&state))
+        .transpose()?;
     let args = format!("taskfoot-gui.exe --internal-check-ui {suite}");
     let (child, _) = test_desktop::launch(
         &env::current_exe()?,
@@ -80,6 +82,7 @@ pub fn exercise(suite: &str, keep: bool) -> io::Result<()> {
             return Err(io::Error::other("GUI check process failed or timed out"));
         }
     }
+    child.wait_empty()?;
     drop(child);
     if directory_id(&cwd)? != id || directory_id(&state)? != state_id {
         return Err(io::Error::other("GUI check folder changed"));
@@ -92,7 +95,11 @@ pub fn exercise(suite: &str, keep: bool) -> io::Result<()> {
             .as_array()
             .is_some_and(|rows| !rows.is_empty())
     {
-        profile.finish()?;
+        if let Some(profile) = profile {
+            profile.finish()?;
+        } else if home.join("WebView").try_exists()? {
+            return Err(io::Error::other("unexpected WebView profile"));
+        }
     }
     Ok(())
 }
@@ -131,6 +138,7 @@ pub fn capture(
     id: u32,
     what: &Value,
     proxy: EventLoopProxy<Notice>,
+    session: uuid::Uuid,
 ) -> windows::core::Result<()> {
     let name = what
         .as_str()
@@ -152,7 +160,7 @@ pub fn capture(
             SHCreateStreamOnFileEx(&HSTRING::from(path.as_os_str()), 1 | 16, 0x80, true, None)?;
         let done = CapturePreviewCompletedHandler::create(Box::new(move |hr| {
             let result: ResultData = hr.map(|_| json!(true)).map_err(|_| "预览失败".into());
-            let _ = proxy.send_event(Notice::Return(id, result));
+            let _ = proxy.send_event(Notice::Return(session, id, result));
             Ok(())
         }));
         web.webview().CapturePreview(

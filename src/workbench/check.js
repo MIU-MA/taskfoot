@@ -32,7 +32,7 @@
         stage('after '+label);
       };
       await wait(()=>live.data,'native sample');
-      await wait(()=>live.data?.cpu!=null,'second CPU sample');
+      await wait(()=>live.data?.cpu!=null||live.data?.cores>64&&live.samples.length>1,'second CPU sample');
       result.count=live.data.count;
       result.viewport=[innerWidth,innerHeight,devicePixelRatio];
       // Never save a screenshot of local process data.
@@ -71,6 +71,60 @@
       const hotkey=()=>document.body.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,ctrlKey:true,key:'k'}));
       const key=k=>$('#find-all').dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:k}));
       const type=value=>{const field=$('#find-all');field.value=value;field.dispatchEvent(new Event('input'))};
+      if(boot.suite==='starter'){
+        const form=$('#launch-form');
+        if(!form||!dialog.open||ui.running.size||!$('[data-do=browseProgram]',form)||$('#lite-home').hidden)throw new Error('intro shortcuts');
+        const input=form.elements,preview=$('#example-plan',form),editor=$('#launch-editor',form);
+        if(input.command.value||!preview?.hidden||editor.hidden)throw new Error('unexpected default command');
+        await actions.liteHome();
+        if(!dialog.open||$('#lite-home').disabled)throw new Error('left an open form');
+        const fill=async()=>{
+          $('[data-do=fillExample]',form).click();
+          await wait(()=>!preview.hidden&&editor.hidden,'example plan, no typed arguments required');
+        };
+        input.label.value='saved';
+        input.watch.value='30';
+        await fill();
+        $('[data-do=customLaunch]',form).click();
+        await wait(()=>!editor.hidden&&preview.hidden,'restore custom program form');
+        if(input.command.value||input.label.value!=='saved'||input.watch.value!=='30'||editor.hidden||!preview.hidden)throw new Error('lost custom settings');
+        result.checks.push('switching back restores unfinished form');
+        input.label.value='';
+        await fill();
+        $('[data-do=showExampleDetails]',form).click();
+        await wait(()=>!editor.hidden&&preview.hidden,'expand example parameters');
+        if(editor.hidden||!input.command.value.endsWith('taskfoot-gui.exe" --memory-example'))throw new Error('cannot inspect program');
+        result.checks.push('program and arguments available before starting');
+        const clear=()=>{input.command.value='';input.command.dispatchEvent(new Event('input'))};
+        clear();
+        await fill();
+        input.label.value='changed';
+        form.requestSubmit();
+        if(editor.hidden||$('.dialog-error',form).hidden||ui.running.size||dialog.dataset.busy)throw new Error('modified hidden parameters submitted');
+        result.checks.push('changed plan requires another review');
+        input.label.value='';clear();
+        await fill();
+        if(ui.running.size||!input.command.value.endsWith('taskfoot-gui.exe" --memory-example')||input.watch.value!=='2')throw new Error('sample must wait for user');
+        result.checks.push('starter opens without launching','modal blocks switch','fill before confirmation');
+        await request('resize');
+        await wait(()=>innerWidth<=830,'compact launch form');
+        await shot('start-here');
+        if(dialog.scrollWidth>dialog.clientWidth+1||dialog.scrollHeight>dialog.clientHeight+1)throw new Error('example dialog overflow');
+        result.checks.push('plan fits the small window');
+        $('[type=submit]',form).click();
+        await wait(()=>ui.page==='history'&&historyPage.run,'launch memory example');
+        const id=historyPage.run;
+        await wait(()=>!ui.running.has(id)&&historyPage.details?.resources?.trace?.provisional===false,'store memory example');
+        const points=historyPage.details.resources.trace.points;
+        const values=points.filter(p=>!p.after_exit).map(p=>p.memory?.private_bytes).filter(Number.isFinite);
+        if(historyPage.details.row.exit_code!==0||values.length<4||Math.max(...values)-values.at(-1)<8*1048576)throw new Error('memory example did not come back down');
+        if(points.some(p=>p.disk?.logical_bytes>0))throw new Error('unexpected leftover');
+        result.checks.push('private memory comes back down','no files left in dedicated folders');
+        await wait(()=>$('#plot .series polyline'),'sample plotted');
+        if(!$('.receipt-sum .sentence')?.textContent.includes('回落至'))throw new Error('missing peak to last comparison');
+        result.checks.push('peak-to-last text agrees with the curve');
+        await shot('first-bill');
+      }
       if(boot.suite==='history'){
         hotkey();
         await wait(()=>finder.open&&document.activeElement===$('#find-all'),'keyboard launcher');
@@ -359,6 +413,9 @@
           if(!await denied(find('output.log').key))throw new Error('nested item selected');
           actions.up();
           await wait(()=>disk.trail.length===1&&disk.basket.length===2,'keep selection on return');
+          await actions.liteHome();
+          if($('#lite-home').disabled||disk.basket.length!==2)throw new Error('left with selections');
+          result.checks.push('home button keeps the basket');
           if(!checkbox('logs').checked||!checkbox('build.log').checked)throw new Error('lost mark');
           actions.viewMode('list');
           checkbox('scratch.tmp').click();

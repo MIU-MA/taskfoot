@@ -25,7 +25,7 @@ const PROTECTED: &str = "这里有受保护、共享或未能核对的内容，�
 const MIXED: &str = "请进入文件夹，单独选择可确认的临时文件";
 const UNMANAGED: &str = "这里是项目、应用或任务数据目录，请在原应用中处理";
 const MOVABLE: &str = "仅支持单个临时文件、日志、大型归档，或只含临时文件和日志的文件夹";
-fn pin(
+pub(super) fn pin(
     parent: &Path,
     root_id: DirectoryId,
     name: &str,

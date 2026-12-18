@@ -181,7 +181,10 @@ async function fetchDetails(id,now=false,refresh=false){
 }
 function noteSignal(s){
   if(!s)return '';
-  const before=s.present_at_end===false?'离开前私有内存':'私有内存';
+  const before=s.present_at_end===false?'退出前私有内存':'私有内存';
+  if(s.trend==='declined'&&Number.isFinite(s.max_bytes)&&s.max_bytes>s.last_bytes){
+    return `${before}从 ${size(s.max_bytes)} 回落至 ${size(s.last_bytes)}`;
+  }
   const reason=trends[s.trend]||'样本较少';
   const growth=s.slow_rise||s.floor_rise;
   const data=growth?.minima_bytes;
@@ -215,7 +218,7 @@ function renderDetails(refresh=false){
   const stats=[
     [boot.platform!=='windows'?'根进程驻留峰值':workingSet?'采样工作集峰值':summary?.max_sampled_private_bytes!=null?'采样私有内存峰值':'峰值提交内存',size(peak),'memory'],
     [r.source==='command'?(last?.disk?.temp_bytes!=null?'末次临时文件':'结算临时文件'):'会话临时文件',size(tmp),'disk'],
-    [summary?'末次运行进程':'退出后初查',remaining==null?'未知':remaining===0?'未见留存':`${remaining} 个`,'layers']
+    [summary?'末次仍在运行':'退出后初查',remaining==null?'未知':remaining===0?'0 个':`${remaining} 个`,'layers']
   ];
   const summaryText=running?'正在跟踪内存和目录变化':mainSignal?`${mainSignal.name||'进程'} ${mainSignal.pid} · ${noteSignal(mainSignal)}`:
     r.source!=='command'?'只记录会话目录，无法把增长归给单次操作。':

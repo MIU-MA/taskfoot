@@ -1,20 +1,37 @@
 //! No command lines, environment, disk paths or process handles are sent to the UI.
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(not(windows))]
 use std::collections::HashMap;
+#[cfg(not(windows))]
 use std::time::{Duration, Instant};
+#[cfg(windows)]
+mod native;
+#[cfg(not(windows))]
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
-#[derive(Serialize)]
-struct Reading {
-    name: String,
-    group: &'static str,
-    pid: u32,
-    parent: Option<u32>,
-    started: u64,
-    bytes: u64,
-    cpu: Option<f32>,
-    delta: Option<i128>,
+#[derive(Debug, Serialize)]
+pub(super) struct Reading {
+    pub name: String,
+    pub group: &'static str,
+    pub pid: u32,
+    pub parent: Option<u32>,
+    pub started: u64,
+    pub bytes: u64,
+    pub cpu: Option<f32>,
+    pub delta: Option<i128>,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct Snapshot {
+    pub rows: Vec<Reading>,
+    pub count: usize,
+    pub sum: u128,
+    pub skipped: usize,
+    pub total: u64,
+    pub used: u64,
+    pub cpu: Option<f32>,
+    pub cores: usize,
 }
 
 fn category(name: &str) -> Option<&'static str> {
@@ -57,8 +74,13 @@ fn category(name: &str) -> Option<&'static str> {
 
 #[derive(Default)]
 pub struct Monitor {
+    #[cfg(windows)]
+    native: native::Sampler,
+    #[cfg(not(windows))]
     system: Option<System>,
+    #[cfg(not(windows))]
     previous: HashMap<(u32, u64, String), u64>,
+    #[cfg(not(windows))]
     at: Option<Instant>,
 }
 
@@ -67,6 +89,14 @@ impl Monitor {
         *self = Self::default();
     }
     pub fn read(&mut self, limit: usize) -> Result<Value, String> {
+        serde_json::to_value(self.sample(limit)?).map_err(|_| "无法整理本次采样".into())
+    }
+    #[cfg(windows)]
+    pub(super) fn sample(&mut self, limit: usize) -> Result<Snapshot, String> {
+        self.native.read(limit)
+    }
+    #[cfg(not(windows))]
+    pub(super) fn sample(&mut self, limit: usize) -> Result<Snapshot, String> {
         if self.system.is_none() {
             self.system = Some(System::new().map_err(|_| "暂时读不到系统使用量")?);
         }
@@ -127,9 +157,16 @@ impl Monitor {
         let count = rows.len();
         let sum: u128 = rows.iter().map(|p| u128::from(p.bytes)).sum();
         rows.truncate(limit.min(2048));
-        Ok(
-            json!({"rows":rows,"count":count,"sum":sum,"total":sys.total_memory(),"used":sys.used_memory(),"cpu":warm.then(||sys.global_cpu_usage().clamp(0.,100.)),"cores":sys.cpus().len()}),
-        )
+        Ok(Snapshot {
+            rows,
+            count,
+            sum,
+            skipped: 0,
+            total: sys.total_memory(),
+            used: sys.used_memory(),
+            cpu: warm.then(|| sys.global_cpu_usage().clamp(0., 100.)),
+            cores: sys.cpus().len(),
+        })
     }
 }
 

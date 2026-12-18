@@ -2,7 +2,7 @@
 # All input is synthetic. Screenshots and receipts remain under target for inspection.
 [CmdletBinding()]
 param(
-    [ValidateSet('all','live','disk','history','vault','cart','perf','tray')]
+    [ValidateSet('all','home','starter','live','disk','history','vault','cart','perf','tray')]
     [string]$Suite = 'all',
     [switch]$Release,
     [switch]$KeepSamples
@@ -92,8 +92,13 @@ function Invoke-TaskFootVisualTest([string]$Case) {
     Write-Host "$Case output: $cwd"
     $lock = $null
     $job = $null
+    $probeCopy = $null
     if ($Case -in @('history','vault')) {
-        Copy-Item -LiteralPath $probe -Destination (Join-Path $cwd 'sample probe.exe')
+        $probeCopy = Join-Path $cwd 'sample probe.exe'
+        [IO.File]::Copy($probe,$probeCopy,$false)
+        Assert-TaskFootTestPath $probeCopy
+        $probeHash = (Get-FileHash -LiteralPath $probeCopy -Algorithm SHA256).Hash
+        $probeBorn = (Get-Item -LiteralPath $probeCopy -Force).CreationTimeUtc
     }
     if ($Case -eq 'cart') {
         # A Git checkout must not be eligible. Create a separate unique sandbox
@@ -102,7 +107,7 @@ function Invoke-TaskFootVisualTest([string]$Case) {
         Write-Host "Selection sample: $temp"
     }
     $inputs = @()
-    if ($Case -in @('history','disk','cart')) { $inputs = @(New-TaskFootSpaceFixture $temp ($Case -eq 'cart')) }
+    if ($Case -in @('home','history','disk','cart')) { $inputs = @(New-TaskFootSpaceFixture $temp ($Case -eq 'cart')) }
     try {
         if ($Case -eq 'cart') {
             $lock = [IO.File]::Open((Join-Path $temp 'locked.tmp'),[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
@@ -124,7 +129,9 @@ function Invoke-TaskFootVisualTest([string]$Case) {
         $info.EnvironmentVariables['TEMP'] = $temp
         $info.EnvironmentVariables['TMP'] = $temp
         $job = [Diagnostics.Process]::Start($info)
-        if (!$job.WaitForExit(95000)) {
+        # The UI deadline is unchanged. Its outer controller additionally
+        # waits for the test job to drain before releasing the profile.
+        if (!$job.WaitForExit(123000)) {
             $null = $job.CloseMainWindow()
             throw 'The test window did not finish.'
         }
@@ -150,10 +157,18 @@ function Invoke-TaskFootVisualTest([string]$Case) {
         if ($job) { $job.Dispose() }
     }
     if (!$KeepSamples -and $inputs.Count) { Remove-TaskFootSpaceFixture $temp $inputs }
+    if (!$KeepSamples -and $probeCopy) {
+        Assert-TaskFootTestPath $probeCopy
+        if ((Get-Item -LiteralPath $probeCopy -Force).CreationTimeUtc -ne $probeBorn -or
+            (Get-FileHash -LiteralPath $probeCopy -Algorithm SHA256).Hash -cne $probeHash) {
+            throw 'The probe changed. Preserving the test folder.'
+        }
+        [IO.File]::Delete($probeCopy)
+    }
 }
 
 Assert-TaskFootTestPath $gui
 Assert-TaskFootTestPath $probe
-$cases = if ($Suite -eq 'all') { @('history','vault','cart','perf','tray') } else { @($Suite) }
+$cases = if ($Suite -eq 'all') { @('home','starter','history','vault','cart','perf','tray') } else { @($Suite) }
 foreach ($case in $cases) { Invoke-TaskFootVisualTest $case }
 Write-Host 'Screenshots and receipts kept in the test folders printed above. This check never commits a move to the system Recycle Bin.'

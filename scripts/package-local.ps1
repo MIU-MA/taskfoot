@@ -34,7 +34,8 @@ function Copy-TaskFootPackageFile([string]$From, [string]$Relative) {
 foreach ($file in 'taskfoot.exe','taskfoot-gui.exe','examples\demo.exe','examples\bench_desktop.exe','examples\taskfoot_probe.exe') {
     Copy-TaskFootPackageFile "$release\$file" ([IO.Path]::GetFileName($file))
 }
-$docs = @("v$version.md", 'v0.344.md', 'v0.343.md', 'v0.342.md', 'v0.341.md', 'v0.340.md',
+$docs = @("v$version.md", 'v0.345.md', 'v0.344.md', 'v0.343.md', 'v0.342.md', 'v0.341.md', 'v0.340.md',
+    'workbench-home.png','workbench-help.png','workbench-start.png','workbench-sample-bill.png',
     'workbench-history.png','workbench-disk.png','workbench-overview.png','workbench-sun.png',
     'workbench-timeline.png','workbench-compact.png','workbench-search.png','workbench-live.png')
 foreach ($doc in $docs | Select-Object -Unique) {
@@ -46,6 +47,8 @@ foreach ($file in 'growth.json','samples.csv','self_probe.rs') {
 $guide = [IO.File]::ReadAllText("$root\docs\portable.txt").Replace('@VERSION@', $version)
 [IO.File]::WriteAllText("$package\README.txt", $guide, [Text.UTF8Encoding]::new($true))
 $contents.Add('README.txt')
+$staging = @{}
+$created = (Get-Item -LiteralPath $work -Force).CreationTimeUtc
 Push-Location -LiteralPath $work
 try {
     foreach ($action in 'scan','review') {
@@ -56,6 +59,7 @@ try {
         $html = [IO.File]::ReadAllText($page[0].FullName)
         if ($html -match '(?i)\b[a-z]:[\\/]|file://|taskfoot-demo-[a-f0-9-]{36}') { throw 'Unexpected local path in sample.' }
         Copy-TaskFootPackageFile $page[0].FullName "$action-example.html"
+        $staging[$action] = $page[0].FullName
     }
 } finally {
     Pop-Location
@@ -76,5 +80,24 @@ try {
 } finally { $archive.Dispose() }
 $checksum = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash
 [IO.File]::WriteAllText("$zip.sha256", "$checksum  $name.zip" + [Environment]::NewLine, $utf8)
+# Only the two just-generated HTML copies, after the verified archive exists.
+$stage = Get-Item -LiteralPath $work -Force
+if ($stage.CreationTimeUtc -ne $created -or $stage.Parent.FullName -cne $target -or
+    ($stage.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+    ((Get-Item -LiteralPath $target -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'Staging directory changed. Keeping the files.'
+}
+foreach ($action in 'scan','review') {
+    $source = Get-Item -LiteralPath $staging[$action] -Force
+    if ($source.PSIsContainer -or $source.Directory.FullName -cne $work -or
+        $source.Name -cnotmatch "^taskfoot-$action-[a-f0-9-]{36}\.html$" -or
+        ($source.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Get-FileHash -LiteralPath $source.FullName -Algorithm SHA256).Hash -cne
+            (Get-FileHash -LiteralPath (Join-Path $package "$action-example.html") -Algorithm SHA256).Hash) {
+        throw 'Unexpected staging file. Keeping it for inspection.'
+    }
+    [IO.File]::Delete($source.FullName)
+}
+[IO.Directory]::Delete($work,$false)
 Write-Host "Unsigned archive $zip"
 Write-Host "SHA256 $checksum"

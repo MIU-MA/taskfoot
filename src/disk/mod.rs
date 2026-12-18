@@ -4,6 +4,8 @@ pub use ecology::Insights;
 mod inventory;
 pub mod lockers;
 mod ntfs;
+mod overview;
+pub use overview::{DirectoryOverview, overview};
 mod profile;
 mod rules;
 pub mod safety;
@@ -212,6 +214,7 @@ enum Selection<'a> {
     Ranking,
     Allocated,
     Interactive,
+    Overview,
     Track(&'a [(DirectoryId, &'a str)], bool),
     Layout,
     Run([DirectoryId; 3], usize),
@@ -220,7 +223,7 @@ impl Selection<'_> {
     fn allocated(self) -> bool {
         matches!(
             self,
-            Self::Allocated | Self::Interactive | Self::Track(_, true)
+            Self::Allocated | Self::Interactive | Self::Overview | Self::Track(_, true)
         )
     }
 }
@@ -409,6 +412,7 @@ impl Classes {
 
 struct Scan<'a> {
     interactive: bool,
+    overview: bool,
     progress: Option<&'a Progress>,
     // None for manual scans. Zero keeps the default sampler name-free.
     run_file_limit: Option<usize>,
@@ -463,6 +467,7 @@ fn walk(
     }
     let state = Scan {
         interactive: matches!(selection, Selection::Interactive),
+        overview: matches!(selection, Selection::Overview),
         progress,
         run_file_limit: match selection {
             Selection::Run(_, limit) => Some(limit),
@@ -560,7 +565,10 @@ fn walk(
                 && (item.attrs & FILE_ATTRIBUTE_DIRECTORY != 0
                     || matches!(
                         selection,
-                        Selection::Track(..) | Selection::Layout | Selection::Interactive
+                        Selection::Track(..)
+                            | Selection::Layout
+                            | Selection::Interactive
+                            | Selection::Overview
                     ))
             {
                 branches.push((item.name.clone(), local));
@@ -855,11 +863,12 @@ impl Scan<'_> {
         } else {
             let bytes = child.standard.EndOfFile as u64;
             let group = frame.group.file(&frame.path, &entry.name, &name, bytes);
-            let hint = if self.space_top.is_some() && matches!(group, Group::Other) {
-                Hint::infer(&frame.path, &name)
-            } else {
-                Hint::Unknown
-            };
+            let hint =
+                if !self.overview && self.space_top.is_some() && matches!(group, Group::Other) {
+                    Hint::infer(&frame.path, &name)
+                } else {
+                    Hint::Unknown
+                };
             self.record(child, group, frame, &entry.name, hint, notes);
             None
         }
@@ -916,12 +925,17 @@ impl Scan<'_> {
                     {
                         candidates.consider(limit, (allocated, bytes), key, parent, name);
                     }
-                } else if let Some(top) = self.space_top
+                } else if !self.overview
+                    && let Some(top) = self.space_top
                     && matches!(group, Group::Other)
                 {
                     candidates.consider(top.min(128), (bytes, 0), key, parent, name);
                 }
-                classes.intern(group)
+                classes.intern(if self.overview {
+                    overview::category(group)
+                } else {
+                    group
+                })
             };
             let direct = self.interactive && !parent.contains('/');
             File {
@@ -1033,7 +1047,7 @@ impl Scan<'_> {
                 if self.interactive {
                     coverage.insights.observe(&file, category)?
                 }
-                if matches!(category, Group::Other) {
+                if !self.overview && matches!(category, Group::Other) {
                     profile::add(&mut coverage.other_types, &file);
                 }
                 if let Some(&i) = selected.get(&file.branch) {
@@ -1045,6 +1059,7 @@ impl Scan<'_> {
                     row.file_count += 1;
                     row.latest = Some(row.latest.unwrap_or(file.modified).max(file.modified));
                     match category {
+                        Group::Other if self.overview => {}
                         Group::Other => profile::add(&mut row.other_types, &file),
                         Group::Protected(_, reason) => {
                             *row.protected_by_reason.entry(*reason).or_default() += file.bytes
@@ -1075,6 +1090,9 @@ impl Scan<'_> {
                 Group::Other => result.other_bytes += bytes,
                 Group::Protected(path, reason) => {
                     result.protected_bytes += bytes;
+                    if self.overview {
+                        continue;
+                    }
                     result.protections.push(Protection {
                         path: path.to_string(),
                         reason: reason.into(),
@@ -1088,6 +1106,9 @@ impl Scan<'_> {
                         (Kind::Archive, "large_archive")
                     };
                     result.review_bytes += bytes;
+                    if self.overview {
+                        continue;
+                    }
                     result.findings.push(Finding {
                         path: path.to_string(),
                         kind,

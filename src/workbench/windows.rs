@@ -80,6 +80,38 @@ unsafe fn copy_wide(ptr: *const u16) -> OsString {
     }
 }
 
+/// Queue a host event. Closing a controller from inside its own callback
+/// would re-enter WebView2. The controller releases this handler on Close.
+pub fn watch_renderer(
+    web: &wry::WebView,
+    proxy: tao::event_loop::EventLoopProxy<super::Notice>,
+    session: Uuid,
+) -> windows::core::Result<()> {
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED as BROWSER,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED as RENDERER,
+        },
+        ProcessFailedEventHandler,
+    };
+    use wry::WebViewExtWindows;
+    let report = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut kind = Default::default();
+        // SAFETY: valid out parameter, called on the controller's UI thread.
+        unsafe {
+            args.ProcessFailedKind(&mut kind)?;
+        }
+        if kind == BROWSER || kind == RENDERER {
+            let _ = proxy.send_event(super::Notice::ViewFailed(session));
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: the owned callback contains no borrowed state or WebView refs.
+    unsafe { web.webview().add_ProcessFailed(&report, &mut token) }
+}
+
 pub fn idle(web: &wry::WebView, minimized: bool) {
     use webview2_com::{
         Microsoft::Web::WebView2::Win32::ICoreWebView2_3, TrySuspendCompletedHandler,

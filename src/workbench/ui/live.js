@@ -94,7 +94,7 @@ function liveSummary(data){
   const cards=[
     {label:'系统内存',value:metric(data.used),foot:`共 ${size(data.total)}　${pct(data.total>0?data.used/data.total*100:null)}`,sym:'memory',key:'used',color:'accent'},
     {label:'系统 CPU',value:Number.isFinite(data.cpu)?`${data.cpu.toFixed(1)} <small>%</small>`:'—',foot:data.cpu==null?'等待下次采样':data.cores?`${data.cores} 个逻辑核心`:"本机总体使用率",sym:'cpu',key:'cpu',color:'violet'},
-    {label:'开发与浏览器',value:metric(data.sum),foot:`${num(data.count)} 个进程`,sym:'layers',key:'sum',color:'blue'}
+    {label:'开发与浏览器',value:metric(data.sum),foot:`${num(data.count)} 个进程${data.skipped?' · 跳过 '+num(data.skipped)+' 个':''}`,sym:'layers',key:'sum',color:'blue'}
   ];
   $('#metrics').innerHTML=cards.map(c=>`<div class="stat" title="${c.key==='sum'?'所列进程驻留内存相加，共享页可能重复':'本机实时采样'}">
     <div class="label">${icon(c.sym)}${c.label}</div>

@@ -428,3 +428,93 @@ fn unchanged_empty_root_and_relative_root() {
         directory_id(&t.root()).unwrap()
     );
 }
+
+#[test]
+fn overview_keeps_allocations_protection_and_shared_identity_without_review_lists() {
+    use taskfoot::disk::{Progress, interactive, overview};
+    let mut tree = Tree::new();
+    let first = tree.file("a/node_modules/pkg/file.js", 8 * MIB);
+    tree.file("a/node_modules/pkg/nested/node_modules/pkg/lib.js", 33);
+    tree.file("b/outputs/only.zip", 64 * MIB);
+    tree.file("b/node_modules/pkg/test.db", 17);
+    tree.file("b/node_modules/pkg/.env", 0);
+    tree.file("b/archive.zip", 64 * MIB);
+    tree.file("c/node_modules/alt.js", 7);
+    tree.file("d/one.db", 14);
+    tree.file("e/one.db", 10);
+    let linked = tree.root().join("c/copy");
+    fs::hard_link(first, &linked).unwrap();
+    tree.files.push(linked);
+    let root = tree.root();
+    let full = interactive(&root, &Progress::default()).unwrap();
+    let light = overview(&root, &Progress::default()).unwrap();
+    assert!(light.complete);
+    assert_eq!(light.root_id, full.root_id);
+    assert_eq!(light.allocated_bytes, full.stats.allocated_bytes);
+    assert_eq!(light.entries_seen, full.stats.entries_seen);
+    assert_eq!(light.location_count, full.space.len());
+    assert_eq!(light.space.len(), full.space.len());
+    for (a, b) in light.space.iter().zip(&full.space) {
+        assert_eq!((&a.path, a.identity), (&b.path, b.identity));
+        assert_eq!(
+            (a.logical_bytes(), a.allocated_bytes, a.file_count),
+            (b.logical_bytes(), b.allocated_bytes, b.file_count)
+        );
+        assert_eq!(
+            (a.dependency_bytes, a.archive_bytes, a.protected_bytes()),
+            (b.dependency_bytes, b.archive_bytes, b.protected_bytes())
+        );
+        assert_eq!(a.protected_by_reason, b.protected_by_reason);
+        assert_eq!(a.warnings, b.warnings);
+        assert_eq!(a.metadata_stamp(), b.metadata_stamp());
+    }
+    assert_eq!(
+        light
+            .space
+            .iter()
+            .map(|row| row.dependency_bytes)
+            .sum::<u64>(),
+        40
+    );
+    assert_eq!(
+        light.space.iter().map(|row| row.archive_bytes).sum::<u64>(),
+        64 * MIB
+    );
+    assert_eq!(
+        light
+            .space
+            .iter()
+            .map(|row| row.protected_bytes())
+            .sum::<u64>(),
+        72 * MIB + 41
+    );
+}
+
+#[test]
+fn overview_caps_the_list_rechecks_the_item_and_honours_stop() {
+    use taskfoot::disk::{Progress, overview};
+    let mut t = Tree::new();
+    for i in 0..147 {
+        t.file(&format!("data-{i:03}.log"), 400 + i);
+    }
+    let root = t.root();
+    let light = overview(&root, &Progress::default()).unwrap();
+    assert!(light.complete);
+    assert_eq!((light.location_count, light.space.len()), (147, 128));
+    assert!(
+        light
+            .space
+            .windows(2)
+            .all(|pair| pair[0].allocated_bytes >= pair[1].allocated_bytes)
+    );
+    assert!(light.locate(&root, 128).is_err());
+    let original = light.locate(&root, 0).unwrap().path().to_owned();
+    let moved = root.join("preserved.dat");
+    fs::rename(&original, &moved).unwrap();
+    t.files.push(moved);
+    File::create_new(original).unwrap();
+    assert!(light.locate(&root, 0).is_err());
+    let stop = Progress::default();
+    stop.cancel();
+    assert!(matches!(overview(&root,&stop),Err(e) if e.kind()==std::io::ErrorKind::Interrupted));
+}

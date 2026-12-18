@@ -1,6 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 //! A local-only application. No file://, HTTP listener, injected command or shell.
 mod basket;
+#[cfg(windows)]
+mod home;
 mod monitor;
 #[cfg(windows)]
 #[path = "windows.rs"]
@@ -12,6 +14,8 @@ mod preview;
 mod service;
 #[cfg(windows)]
 mod tray;
+#[cfg(windows)]
+mod wakeup;
 #[cfg(unix)]
 use portable as platform;
 
@@ -77,6 +81,31 @@ fn resource(request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         .expect("constant headers")
 }
 
+fn startup_folder(p: &std::ffi::OsStr) -> Option<&str> {
+    let raw = p.to_str()?;
+    let raw = raw
+        .strip_prefix('"')
+        .and_then(|t| t.strip_suffix('"'))
+        .unwrap_or(raw);
+    let path = std::path::Path::new(raw);
+    if !path.is_absolute()
+        || !taskfoot::contracts::safe_display(raw)
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return None;
+    }
+    #[cfg(windows)]
+    if raw.ends_with([' ', '.'])
+        || raw.contains('"')
+        || !matches!(path.components().next(),Some(std::path::Component::Prefix(pre)) if matches!(pre.kind(),std::path::Prefix::Disk(_)))
+    {
+        return None;
+    }
+    Some(raw)
+}
+
 fn startup(args: &[OsString]) -> Option<Value> {
     let (theme, args) = match args {
         [flag, tail @ ..] if flag == "--dark" => ("dark", tail),
@@ -85,7 +114,10 @@ fn startup(args: &[OsString]) -> Option<Value> {
     };
     let mut state = json!({"theme":theme,"page":"live","version":VERSION,"platform":std::env::consts::OS,"cwd":std::env::current_dir().ok()});
     match args {
-        [] => {}
+        [] => state["lite"] = json!(cfg!(windows)),
+        [flag] if flag == "--full" => {}
+        #[cfg(windows)]
+        [flag] if flag == "--lite" => state["lite"] = json!(true),
         [f] if f == "--scan" => state["page"] = json!("disk"),
         [f] if f == "--history" => state["page"] = json!("history"),
         [f] if f == "--timeline" => {
@@ -97,30 +129,15 @@ fn startup(args: &[OsString]) -> Option<Value> {
             state["run"] = json!(parse_id(id)?);
             state["bill"] = json!(f == "--bill");
         }
-        [p] => {
-            let raw = p.to_str()?;
-            let raw = raw
-                .strip_prefix('"')
-                .and_then(|t| t.strip_suffix('"'))
-                .unwrap_or(raw);
-            let path = std::path::Path::new(raw);
-            if !path.is_absolute()
-                || !taskfoot::contracts::safe_display(raw)
-                || path
-                    .components()
-                    .any(|c| c == std::path::Component::ParentDir)
-            {
-                return None;
-            }
-            #[cfg(windows)]
-            if raw.ends_with([' ', '.'])
-                || raw.contains('"')
-                || !matches!(path.components().next(),Some(std::path::Component::Prefix(pre)) if matches!(pre.kind(),std::path::Prefix::Disk(_)))
-            {
-                return None;
-            }
+        #[cfg(windows)]
+        [flag, p] if flag == "--lite" => {
             state["page"] = json!("disk");
-            state["path"] = json!(raw);
+            state["path"] = json!(startup_folder(p)?);
+            state["lite"] = json!(true);
+        }
+        [p] => {
+            state["page"] = json!("disk");
+            state["path"] = json!(startup_folder(p)?);
         }
         _ => return None,
     }
@@ -138,13 +155,21 @@ struct Call {
 enum Notice {
     #[cfg(windows)]
     Tray(tray::Action),
+    #[cfg(windows)]
+    Wake,
+    #[cfg(windows)]
+    ViewFailed(uuid::Uuid),
     #[cfg(all(windows, feature = "workbench-check"))]
     TrayProbe(u32),
     #[cfg(all(windows, feature = "workbench-check"))]
     TestDeadline,
-    Invoke(Call),
-    Return(u32, ResultData),
-    Drop(PathBuf),
+    #[cfg(all(windows, feature = "workbench-check"))]
+    TestPaint,
+    #[cfg(windows)]
+    Home(Box<home::Mail>),
+    Invoke(uuid::Uuid, Call),
+    Return(uuid::Uuid, u32, ResultData),
+    Drop(uuid::Uuid, PathBuf),
     Finished(uuid::Uuid, Option<i32>),
 }
 
@@ -183,7 +208,7 @@ enum Sample {
     Live(u32, usize),
 }
 
-fn live_worker(proxy: EventLoopProxy<Notice>) -> mpsc::SyncSender<Sample> {
+fn live_worker(proxy: EventLoopProxy<Notice>, session: uuid::Uuid) -> mpsc::SyncSender<Sample> {
     let (tx, rx) = mpsc::sync_channel(2);
     thread::spawn(move || {
         let mut m = monitor::Monitor::default();
@@ -196,7 +221,10 @@ fn live_worker(proxy: EventLoopProxy<Notice>) -> mpsc::SyncSender<Sample> {
                 Sample::Peek(id) => (id, monitor::Monitor::default().read(2048)),
                 Sample::Live(id, count) => (id, m.read(count)),
             };
-            if proxy.send_event(Notice::Return(id, result)).is_err() {
+            if proxy
+                .send_event(Notice::Return(session, id, result))
+                .is_err()
+            {
                 break;
             }
         }
@@ -222,9 +250,16 @@ fn title(window: &Window, key: &str) {
 
 fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
     let events = EventLoopBuilder::<Notice>::with_user_event().build();
+    #[cfg(windows)]
+    let mut events = events;
+    let lite = state["lite"] == true;
     let builder = WindowBuilder::new()
         .with_title(TITLE)
-        .with_inner_size(LogicalSize::new(1180., 786.))
+        .with_inner_size(if lite {
+            LogicalSize::new(990., 704.)
+        } else {
+            LogicalSize::new(1180., 786.)
+        })
         .with_min_inner_size(LogicalSize::new(800., 560.))
         .with_resizable(true);
     #[cfg(windows)]
@@ -246,15 +281,79 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
     };
     let window = builder.build(&events)?;
     #[cfg(windows)]
+    {
+        let mut state = state;
+        loop {
+            if state["lite"] == true {
+                match home::run(&mut events, &window, &state) {
+                    Ok(Some(next)) => state = next,
+                    Ok(None) => return Ok(()),
+                    Err(_) if state["check"] == true => return Err("无法初始化轻量窗口".into()),
+                    Err(_) => state["lite"] = json!(false),
+                }
+            }
+            // Failure to start the optional view must leave the read-only
+            // monitor usable. Do not replay a launch or a pending operation.
+            let fallback = home_after_error(&state);
+            let can_return = state["check"] != true && state["web_error"] != true;
+            window.set_title("TaskFoot · 正在打开完整工作台");
+            match workspace(&mut events, &window, state) {
+                Ok(Some(next)) => state = next,
+                Ok(None) => return Ok(()),
+                Err(_) if can_return => state = fallback,
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    workspace(events, window, state)
+}
+
+#[cfg(windows)]
+type WebResult = Result<Option<Value>, Box<dyn std::error::Error>>;
+#[cfg(not(windows))]
+type WebResult = Result<(), Box<dyn std::error::Error>>;
+
+#[cfg(windows)]
+fn home_after_error(state: &Value) -> Value {
+    let mut home = startup(&[]).unwrap();
+    home["theme"] = state["theme"].clone();
+    home["tray"] = state["tray"].clone();
+    home["web_error"] = json!(true);
+    home
+}
+
+#[cfg(windows)]
+fn web_bounds(window: &Window) -> wry::Rect {
+    let s = window.inner_size();
+    wry::Rect {
+        position: wry::dpi::PhysicalPosition::new(0, 0).into(),
+        size: wry::dpi::PhysicalSize::new(s.width.max(1), s.height.max(1)).into(),
+    }
+}
+
+// Every WebView incarnation has a distinct request namespace. Late replies,
+// posted commands and drag events from a dropped view have no authority here.
+fn workspace(
+    #[cfg(windows)] events: &mut tao::event_loop::EventLoop<Notice>,
+    #[cfg(windows)] window: &Window,
+    #[cfg(not(windows))] events: tao::event_loop::EventLoop<Notice>,
+    #[cfg(not(windows))] window: Window,
+    state: Value,
+) -> WebResult {
+    let session = uuid::Uuid::new_v4();
+    #[cfg(all(windows, feature = "workbench-check"))]
+    let testing = state["check"] == true;
+    #[cfg(windows)]
     let profile = Some(taskfoot::desktop::browser_profile()?);
     #[cfg(not(windows))]
     let profile = None;
     let mut context = WebContext::new(profile);
     let ipc = events.create_proxy();
     let dropper = events.create_proxy();
-    let tx = live_worker(events.create_proxy());
-    let actions = service::Lane::start(events.create_proxy());
-    let books = service::Lane::start(events.create_proxy());
+    let tx = live_worker(events.create_proxy(), session);
+    let actions = service::Lane::start(events.create_proxy(), session);
+    let books = service::Lane::start(events.create_proxy(), session);
     let init = format!(
         "Object.defineProperty(window,'boot',{{value:JSON.parse({})}});",
         serde_json::to_string(&state.to_string())?
@@ -273,14 +372,14 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
                 && req.body().len() <= 65536
                 && let Ok(call) = serde_json::from_str::<Call>(req.body())
             {
-                let _ = ipc.send_event(Notice::Invoke(call));
+                let _ = ipc.send_event(Notice::Invoke(session, call));
             }
         })
         .with_drag_drop_handler(move |event| {
             if let DragDropEvent::Drop { paths, .. } = event
                 && let [path] = paths.as_slice()
             {
-                let _ = dropper.send_event(Notice::Drop(path.clone()));
+                let _ = dropper.send_event(Notice::Drop(session, path.clone()));
             }
             true
         })
@@ -300,7 +399,13 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
                 "--disable-background-networking --disable-sync --no-first-run",
             )
     };
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(windows)]
+    // Own the child window so dropping this view also destroys its HWND.
+    // The parent continues to exist while the native screen is active.
+    let web = builder
+        .with_bounds(web_bounds(window))
+        .build_as_child(window)?;
+    #[cfg(target_os = "macos")]
     let web = builder.build(&window)?;
     #[cfg(target_os = "linux")]
     let web = {
@@ -312,6 +417,8 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
     let inspector = events.create_proxy();
     #[cfg(windows)]
     let display = events.create_proxy();
+    #[cfg(windows)]
+    platform::watch_renderer(&web, display.clone(), session)?;
     #[cfg(windows)]
     let mut tray = tray::Tray::new(
         events.create_proxy(),
@@ -329,10 +436,47 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
     let mut late_lock = None;
     #[cfg(all(windows, feature = "workbench-check"))]
     let mut last_stage = Value::Null;
+    #[cfg(windows)]
+    if state["tray"] == true {
+        let _ = tray.set(window, true);
+    }
+    #[cfg(windows)]
+    window.set_title("TaskFoot · 正在载入页面");
+    #[cfg(windows)]
+    let mut opening = Some(std::time::Instant::now());
+    #[cfg(windows)]
+    let timer = wakeup::Wakeup::new(window, events.create_proxy())?;
     let mut suspended = false;
     let mut live = state["page"] == "live";
-    events.run(move |event, _, flow| {
+    #[cfg(windows)]
+    let mut next = None;
+    #[cfg(windows)]
+    let switch = &mut next;
+    let handler = move |event: Event<'_, Notice>,
+                        _: &tao::event_loop::EventLoopWindowTarget<Notice>,
+                        flow: &mut ControlFlow| {
+        #[cfg(not(windows))]
+        let window = &window;
         *flow = ControlFlow::Wait;
+        // Before the embedded page identifies itself there are no queued
+        // user actions. A blank or crashed renderer must not strand the user.
+        #[cfg(windows)]
+        if let Some(started) = opening {
+            let now = std::time::Instant::now();
+            let due = started + std::time::Duration::from_secs(14);
+            if window.is_minimized() || suspended {
+                opening = Some(now);
+            } else if now >= due && state["check"] != true {
+                *switch = Some(home_after_error(&state));
+                tray.detach();
+                *flow = ControlFlow::Exit;
+                return;
+            } else if now < due && !timer.schedule(Some(due)) {
+                *switch = Some(home_after_error(&state));
+                *flow = ControlFlow::Exit;
+                return;
+            }
+        }
         let visibility = matches!(
             &event,
             Event::WindowEvent {
@@ -346,9 +490,33 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
                 &event,
                 Event::UserEvent(Notice::Tray(tray::Action::Minimize))
             );
+        #[cfg(windows)]
+        match &event {
+            Event::WindowEvent {
+                event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. },
+                ..
+            } if !window.is_minimized() => {
+                let _ = web.set_bounds(web_bounds(window));
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Focused(true),
+                ..
+            } if !window.is_minimized() => {
+                let _ = web.focus();
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Moved(_),
+                ..
+            } => {
+                use wry::WebViewExtWindows;
+                // SAFETY: both the controller and its host are alive on the UI thread.
+                let _ = unsafe { web.controller().NotifyParentWindowPositionChanged() };
+            }
+            _ => {}
+        }
         if visibility {
             #[cfg(windows)]
-            tray.park(&window);
+            tray.park(window);
             let asleep = window.is_minimized();
             #[cfg(windows)]
             let asleep = asleep || tray.parked;
@@ -379,6 +547,21 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
                     },
                 ..
             } => post(&web, json!({"event":"refresh"})),
+            #[cfg(windows)]
+            Event::WindowEvent {
+                event:
+                    WindowEvent::KeyboardInput {
+                        event:
+                            tao::event::KeyEvent {
+                                logical_key: tao::keyboard::Key::F6,
+                                state: tao::event::ElementState::Pressed,
+                                repeat: false,
+                                ..
+                            },
+                        ..
+                    },
+                ..
+            } => post(&web, json!({"event":"light_home"})),
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
@@ -391,7 +574,7 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
             Event::LoopDestroyed => tray.detach(),
             #[cfg(windows)]
             Event::UserEvent(Notice::Tray(how)) if how != tray::Action::Minimize => {
-                if tray.activate(&window, how) {
+                if tray.activate(window, how) {
                     #[cfg(windows)]
                     if suspended {
                         platform::idle(&web, false);
@@ -417,21 +600,36 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
             }
             #[cfg(all(windows, feature = "workbench-check"))]
             Event::UserEvent(Notice::TrayProbe(id)) if testing => {
-                let ready = suspended && tray.exercise(&window);
+                let ready = suspended && tray.exercise(window);
                 if !ready {
                     let _ = display.send_event(Notice::Tray(tray::Action::Full));
                 }
                 respond(&web, id, Ok(json!(ready)));
             }
+            #[cfg(windows)]
+            Event::UserEvent(Notice::ViewFailed(key)) if key == session => {
+                // Do not retry any operation, especially a launch or a move.
+                // Already-started tasks record results outside the renderer.
+                if tray.parked || tray.compact() {
+                    tray.activate(window, tray::Action::Full);
+                }
+                let mut home = home_after_error(&state);
+                home["tray"] = json!(tray.enabled());
+                tray.detach();
+                *switch = Some(home);
+                *flow = ControlFlow::Exit;
+            }
             Event::UserEvent(Notice::Finished(id, code)) => post(
                 &web,
                 json!({"event":"finished","value":{"run":id,"code":code}}),
             ),
-            Event::UserEvent(Notice::Drop(path)) => {
+            Event::UserEvent(Notice::Drop(key, path)) if key == session => {
                 post(&web, json!({"event":"drop","value":path}))
             }
-            Event::UserEvent(Notice::Return(id, result)) => respond(&web, id, result),
-            Event::UserEvent(Notice::Invoke(req)) => {
+            Event::UserEvent(Notice::Return(key, id, result)) if key == session => {
+                respond(&web, id, result)
+            }
+            Event::UserEvent(Notice::Invoke(key, req)) if key == session => {
                 let Call { id, op, data } = req;
                 let result = match op.as_str() {
                     #[cfg(all(windows, feature = "workbench-check"))]
@@ -441,7 +639,7 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     #[cfg(all(windows, feature = "workbench-check"))]
                     "capture" if testing => {
-                        if preview::capture(&web, id, &data, inspector.clone()).is_ok() {
+                        if preview::capture(&web, id, &data, inspector.clone(), session).is_ok() {
                             return;
                         }
                         Err("无法保存预览".into())
@@ -467,9 +665,25 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
                         Ok(Value::Null)
                     }
                     #[cfg(windows)]
+                    "home" if !tray.compact() && !suspended => {
+                        if actions.busy() || books.busy() {
+                            Err("当前操作还在进行，请稍后返回轻量首页".into())
+                        } else {
+                            let mut start = startup(&[]).unwrap();
+                            if matches!(data.as_str(), Some("light" | "dark" | "auto")) {
+                                start["theme"] = data;
+                            }
+                            start["tray"] = json!(tray.enabled());
+                            *switch = Some(start);
+                            tray.detach();
+                            *flow = ControlFlow::Exit;
+                            return;
+                        }
+                    }
+                    #[cfg(windows)]
                     "tray" => {
                         if let Some(on) = data.as_bool() {
-                            tray.set(&window, on).map(Value::Bool)
+                            tray.set(window, on).map(Value::Bool)
                         } else {
                             Ok(Value::Bool(tray.enabled()))
                         }
@@ -495,8 +709,13 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
                         return;
                     }
                     "title" => {
+                        #[cfg(windows)]
+                        {
+                            opening = None;
+                            timer.schedule(None);
+                        }
                         let name = data.as_str().unwrap_or_default();
-                        title(&window, name);
+                        title(window, name);
                         if live && name != "live" {
                             let _ = tx.try_send(Sample::Reset);
                         }
@@ -528,9 +747,26 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
                             Err("上一轮采样仍在进行".into())
                         }
                     }
+                    #[cfg(windows)]
+                    "pick_program" => {
+                        let selected = rfd::FileDialog::new()
+                            .set_parent(window)
+                            .add_filter("应用程序", &["exe", "com"])
+                            .set_title("选择要追踪的程序")
+                            .pick_file();
+                        match selected {
+                            Some(path) => quoted_program(&path).map(Value::String),
+                            None => Ok(Value::Null),
+                        }
+                    }
+                    #[cfg(windows)]
+                    "example" => std::env::current_exe()
+                        .map_err(|_| "无法定位示例程序".to_string())
+                        .and_then(|exe| quoted_program(&exe))
+                        .map(|exe| json!(format!("{exe} --memory-example"))),
                     "pick" => {
                         let dialog = rfd::FileDialog::new()
-                            .set_parent(&window)
+                            .set_parent(window)
                             .set_title("选择文件夹");
                         let dialog = if data == "profile"
                             && let Some(home) = std::env::home_dir()
@@ -567,11 +803,57 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
             }
             _ => {}
         }
-    });
+    };
+    #[cfg(windows)]
+    {
+        use tao::platform::run_return::EventLoopExtRunReturn;
+        events.run_return(handler);
+        Ok(next)
+    }
+    #[cfg(not(windows))]
+    events.run(handler)
+}
+
+#[cfg(windows)]
+fn quoted_program(path: &std::path::Path) -> Result<String, String> {
+    if path.is_absolute()
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com"))
+        && let Some(name) = path.to_str()
+        && !name.contains('"')
+        && taskfoot::contracts::safe_display(name)
+    {
+        return Ok(format!("\"{name}\""));
+    }
+    Err("请选择路径有效的 .exe 或 .com 程序".into())
+}
+
+// The opt-in walkthrough runs as the tracked child. No shell, network,
+// file access or other child processes. Touch the pages for a visible curve.
+#[cfg(windows)]
+fn memory_example() {
+    use std::time::Duration;
+    // The trace samples near seconds 1, 3, 5 and 7. Leave a
+    // full interval for each plateau, including after releasing both.
+    let wait = || thread::sleep(Duration::from_secs(2));
+    let block = || std::hint::black_box(vec![0x5a_u8; 8 * 1024 * 1024]);
+    wait();
+    let first = block();
+    wait();
+    let second = block();
+    wait();
+    drop((first, second));
+    wait();
 }
 
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(windows)]
+    if matches!(args.as_slice(),[flag] if flag=="--memory-example") {
+        memory_example();
+        return;
+    }
     if args.first().is_some_and(|a| a == "--internal-run") {
         let Some(id) = args.get(1).and_then(|s| parse_id(s)) else {
             std::process::exit(2)
@@ -599,7 +881,11 @@ fn main() {
     {
         let mut state = startup(&[]).unwrap();
         state["check"] = json!(true);
+        state["lite"] = json!(args.get(1).is_some_and(|s| s == "home"));
         state["suite"] = json!(args.get(1).and_then(|s| s.to_str()).unwrap_or("live"));
+        if state["suite"] == "starter" {
+            state["entry"] = json!("launch");
+        }
         if let Err(error) = shell(state) {
             preview::finish(&json!({"failure":error.to_string()}))
         }
@@ -607,7 +893,7 @@ fn main() {
     }
     let Some(state) = startup(&args) else {
         eprintln!(
-            "taskfoot-gui [--dark|--light] [--scan|--history|--timeline|--trace <id>|--bill <id>|<path>]"
+            "taskfoot-gui [--dark|--light] [--lite [<path>]|--full|--scan|--history|--timeline|--trace <id>|--bill <id>|<path>]"
         );
         std::process::exit(2)
     };
