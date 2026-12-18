@@ -257,6 +257,7 @@ pub fn dispatch(args: Vec<std::ffi::OsString>) -> i32 {
         Action::Connect(mode) => crate::connect::run(mode, json),
         Action::Locations(options) => locations::run(&options, json),
         Action::Review(path, top) => operations::review(&path, top, json),
+        Action::Worktrees(path) => crate::worktrees::run(path.as_deref(), json),
         Action::Baseline(path, top, by_allocated) => baseline::save(&path, top, by_allocated, json),
         Action::Baselines(path, top) => baseline::list(&path, top, json),
         Action::Changes(path, id) => baseline::compare(&path, id, json),

@@ -45,7 +45,16 @@ pub fn exercise(suite: &str, keep: bool) -> io::Result<()> {
     use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::*};
     if !matches!(
         suite,
-        "history" | "live" | "vault" | "perf" | "disk" | "cart" | "tray" | "home" | "starter"
+        "history"
+            | "live"
+            | "vault"
+            | "perf"
+            | "disk"
+            | "cart"
+            | "tray"
+            | "home"
+            | "starter"
+            | "worktrees"
     ) {
         return Err(io::ErrorKind::InvalidInput.into());
     }

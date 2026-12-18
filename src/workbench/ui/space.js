@@ -79,13 +79,16 @@ async function previewBasket(){
 }
 function health(){
   const v=disk.view,entries=Object.entries(v.ecosystems||{});
+  const showWt=boot.platform==='windows'&&(v.is_git||v.ecosystems?.worktrees);
   return `<div class="health"><button data-do="health" class="btn plain tight">${icon('layers')}开发产物${entries.length?' · '+entries.length:''}</button>
+    ${showWt?`<button data-do="worktrees" class="wt-trigger" title="只读体检 Git 工作树、分支落后状态与跨工作树重复构建缓存">${icon('branch',14)}Git 工作树体检</button>`:''}
     ${entries.sort((a,b)=>b[1].logical-a[1].logical).slice(0,3).map(([k,item])=>`<button data-do="eco" data-id="${k}" class="${disk.eco===k?'active':''}">${esc(ecosystems[k])} <b>${size(item[disk.unit])}</b></button>`).join('')}
     ${disk.eco?btn('eco','取消筛选','close','plain tight'):''}
     <div class="grades">${[...Object.keys(meanings)].map((n,i)=>`<span title="${meanings[n]}"><i class="traffic t-${n}"></i>${['可重建','需确认','保留'][i]}</span>`).join('')}</div></div>`;
 }
 function showHealth(){
   const entries=Object.entries(disk.view.ecosystems||{});
+  const showWt=boot.platform==='windows'&&(disk.view.is_git||disk.view.ecosystems?.worktrees);
   const rows=entries.map(([k,item])=>{
     const old=k==='worktrees'&&item.modified&&Date.now()-Date.parse(item.modified)>30*86400000;
     const detail=old?'已超过 30 天未改动，请用 Git 核对是否仍需保留。':'最新修改 '+age(item.modified);
@@ -95,7 +98,108 @@ function showHealth(){
   }).join('');
   modal('开发产物体检',`${rows||'<p class="prose">在本次扫描范围内没有识别出常见开发产物。</p>'}
      <p class="hint">按路径特征归类，嵌套目录按最外层统计。点击查看所在位置。工作树可能还包含本地修改和未推送提交，始终保留。</p>
-     <div class="modal-actions">${action('close','关闭')}</div>`);
+     <div class="modal-actions">${showWt?action('worktrees','Git 工作树体检','branch','subtle'):''}${action('close','关闭')}</div>`);
+}
+const wtState={root:null,commands:[],labels:{}};
+function wtBadgeClass(grade){
+  return grade==='green'?'good':grade==='amber'?'warn':grade==='base'?'base':'bad';
+}
+async function showWorktrees(rootOverride){
+  if(boot.platform!=='windows'){toast('Git 工作树体检当前仅支持 Windows 本地工作区',true);return}
+  let target=rootOverride??disk.view?.root??wtState.root;
+  if(!target){
+    target=await request('pick');
+    if(!target)return;
+  }
+  wtState.root=target;
+  const d=modal('Git 工作树体检',loading('正在只读检查本地工作树、分支合入状态与构建产物…'),'wt-modal');
+  const task=request('worktrees',{root:target});
+  const active=trackModal(d,task);
+  let r;
+  try{r=await task}
+  catch(e){
+    if(active())modal('无法完成工作树体检',`<p class="notice">${esc(e.message)}</p>
+      <div class="modal-actions">${action('worktreesChoose','选择其他仓库','folder','')}${action('close','关闭')}</div>`,'wt-modal');
+    return;
+  }
+  if(!active())return;
+  wtState.commands=[];
+  wtState.labels={};
+  const regCmd=cmd=>{const idx=wtState.commands.length;wtState.commands.push(cmd);return idx};
+  const s=r.summary||{};
+  const base=r.base_ref||'未检测到基准';
+  const kpis=[
+    ['工作树总数',`${num(s.total_worktrees)} 个`,`总占用 ${size(s.total_allocated)}`,''],
+    ['可安全回收',`${num(s.reclaimable_worktrees)} 个`,s.reclaimable_worktrees?`约 ${size(s.reclaimable_allocated)}`:'暂无待回收',s.reclaimable_worktrees?'positive':''],
+    ['落后基准',`${num(s.behind_worktrees)} 个`,s.dirty_worktrees?`${num(s.dirty_worktrees)} 个有未提交改动`:'其余状态清晰',s.behind_worktrees?'warning':''],
+    ['跨工作树重复缓存',size(s.duplicate_artifact_allocated),s.artifact_allocated?`构建产物共 ${size(s.artifact_allocated)}`:'未见重复产物',s.duplicate_artifact_allocated?'warning':'']
+  ];
+  const dupBox=r.duplicate_caches?.length?`<div class="wt-callout">
+    <div class="inline">${icon('layers',15)}<b>跨工作树重复构建缓存建议</b></div>
+    ${r.duplicate_caches.map(c=>`<div class="wt-dup">
+      <div class="split"><b>${esc(c.label)} · ${c.worktree_count} 处共 ${size(c.total_allocated)}</b><span class="tag warn">重复约 ${size(c.duplicate_allocated)}</span></div>
+      <p class="mini muted">${esc(c.advice)}</p></div>`).join('')}
+  </div>`:'';
+  const wtCards=(r.worktrees||[]).map(wt=>{
+    if(wt.key)wtState.labels[wt.key]=wt.name;
+    const cmdId=wt.cleanup_cmd?regCmd(wt.cleanup_cmd):null;
+    const branchText=wt.branch?`${wt.branch} @ ${wt.head}`:`游离 HEAD @ ${wt.head}`;
+    const chips=[];
+    if(wt.is_current)chips.push('<span class="tag base">当前目录</span>');
+    if(wt.nested_in)chips.push(`<span class="tag">嵌套于 ${esc(wt.nested_in)}</span>`);
+    if(wt.behind>0)chips.push(`<span class="tag warn">落后 ${num(wt.behind)} 版</span>`);
+    if(wt.ahead>0)chips.push(`<span class="tag">领先 ${num(wt.ahead)} 版</span>`);
+    if(wt.upstream_gone)chips.push('<span class="tag warn">远程上游已删</span>');
+    if(wt.merged_by_patch&&!wt.merged_by_ancestry)chips.push('<span class="tag good">Squash 补丁已合入</span>');
+    if(wt.git?.state==='dirty')chips.push(`<span class="tag bad">暂存 ${wt.git.staged} · 修改 ${wt.git.unstaged} · 未跟踪 ${wt.git.untracked}</span>`);
+    for(const [k,eco] of Object.entries(wt.ecosystems||{})){
+      if(eco.allocated>0||eco.logical>0)chips.push(`<span class="tag">${esc(ecosystems[k]||k)} ${size(eco.allocated||eco.logical)}</span>`);
+    }
+    return `<article class="wt-card">
+      <div class="split wt-card-top">
+        <div class="inline wt-title"><i class="traffic t-${esc(wt.grade)}"></i><b class="ellipsis" title="${esc(wt.name)}">${esc(wt.name)}</b><code class="wt-ref ellipsis" title="${esc(branchText)}">${esc(branchText)}</code></div>
+        <span class="tag ${wtBadgeClass(wt.grade)}">${esc(wt.status_label)}</span>
+      </div>
+      <div class="wt-chips">${chips.join('')}</div>
+      <div class="split wt-foot">
+        <div class="wt-meta">
+          <div class="mono mini muted ellipsis selectable" title="${esc(wt.path)}">${esc(wt.path)}</div>
+          <small>${wt.missing?'目录已不存在':`占用 ${size(wt.allocated_bytes)}${wt.artifact_allocated?'（构建产物 '+size(wt.artifact_allocated)+'）':''}${wt.scan_complete?'':' · 部分扫描'}`} · ${esc(wt.advice)}</small>
+        </div>
+        <div class="inline wt-btns">
+          ${cmdId!=null?action('copyWtCmd','复制清理命令','copy','tight',cmdId):''}
+          ${wt.key?btn('worktreeReveal','在文件管理器中定位','find','tight plain',wt.key):''}
+          ${wt.key?action('worktreeScan','盘点','disk','tight',wt.key):''}
+        </div>
+      </div>
+    </article>`;
+  }).join('');
+  const branches=r.branches||[];
+  const branchSection=branches.length?`<details class="wt-branches" ${s.reclaimable_branches>0?'open':''}>
+    <summary>未挂载工作树的本地分支 · ${num(branches.length)} 个${s.reclaimable_branches?`（可清理 ${num(s.reclaimable_branches)} 个）`:''}</summary>
+    <div class="wt-branch-list">${branches.map(b=>{
+      const cmdId=b.cleanup_cmd?regCmd(b.cleanup_cmd):null;
+      return `<div class="wt-branch-row">
+        <div class="inline wt-title"><i class="traffic t-${esc(b.grade)}"></i><code class="ellipsis selectable" title="${esc(b.name)}">${esc(b.name)}</code><small class="mono muted">${esc(b.head)}</small></div>
+        <div class="inline wt-btns"><span class="tag ${wtBadgeClass(b.grade)}">${esc(b.status_label)}</span>
+        ${cmdId!=null?action('copyWtCmd','复制命令','copy','tight plain',cmdId):''}</div>
+      </div>`;
+    }).join('')}</div>
+  </details>`:'';
+  const notesBox=r.notes?.length?`<div class="hint">${r.notes.map(n=>`<div>${esc(n)}</div>`).join('')}</div>`:'';
+  modal(`Git 工作树体检 · ${r.repo_name}`,`<div class="wt-body">
+    <div class="split wt-sub"><span class="mono mini muted ellipsis selectable" title="${esc(r.repo_root)}">${esc(r.repo_root)}</span><span class="tag base">基准 ${esc(base)}</span></div>
+    <div class="wt-kpis">${kpis.map(([k,v,sub,cls])=>`<div class="wt-kpi"><small>${esc(k)}</small><strong class="${cls}">${esc(v)}</strong><small>${esc(sub)}</small></div>`).join('')}</div>
+    ${notesBox}${dupBox}
+    <div class="wt-list">${wtCards||'<p class="prose">未发现工作树条目。</p>'}</div>
+    ${branchSection}
+    <p class="hint">仅只读检查本地 Git 索引与元数据，不联网抓取，也不会自动删除分支或工作树。若刚在 GitHub 合并 PR，请先运行 <code>git fetch --prune</code> 后重新体检。</p>
+    <div class="modal-actions">
+      ${action('worktreesChoose','换一个仓库','folder','plain')}
+      ${action('worktreesRefresh','重新体检','refresh','')}
+      ${action('close','关闭','','primary')}
+    </div>
+  </div>`,'wt-modal');
 }
 async function holders(key){
   const r=getRow(key);
@@ -153,6 +257,26 @@ function sunburst(map,list,w,h){
 Object.assign(actions,{
   probe:holders,
   health:showHealth,
+  worktrees(){showWorktrees()},
+  worktreesRefresh(){showWorktrees(wtState.root)},
+  async worktreesChoose(){const p=await request('pick');if(p)showWorktrees(p)},
+  worktreesSmart(){
+    if(disk.view&&(disk.view.is_git||disk.view.ecosystems?.worktrees))showWorktrees(disk.view.root);
+    else actions.worktreesChoose();
+  },
+  copyWtCmd(i){
+    const cmd=wtState.commands[+i];
+    if(cmd)copyText(cmd,'已复制清理命令，请在终端核对后执行');
+  },
+  async worktreeReveal(key){
+    try{await request('worktree_reveal',{key})}catch(err){fail(err)}
+  },
+  worktreeScan(key){
+    if(dialog.open)dialog.close();
+    const target={worktree:key,label:wtState.labels[key]||'Git 工作树'};
+    if(ui.page==='disk')scanFolder(target);
+    else openPage('disk',target);
+  },
   eco(key){
     if(dialog.open)dialog.close();
     disk.eco=disk.eco===key?'':key;disk.q='';

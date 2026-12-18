@@ -192,6 +192,16 @@ function noteSignal(s){
   if(s.trend==='insufficient')evidence=` · ${s.samples} 个样本`;
   return before+reason+evidence;
 }
+function gitRefPills(g){
+  if(!g)return '';
+  const items=[`<span class="tag mono">${icon('branch',12)}${esc(g.branch||'游离 HEAD')} @ ${esc(g.head)}</span>`];
+  const base=g.base||'基准';
+  if(g.behind>0)items.push(`<span class="tag warn">落后 ${esc(base)} ${num(g.behind)} 版</span>`);
+  else if(g.base&&g.behind===0&&g.ahead===0)items.push(`<span class="tag good">与 ${esc(base)} 同步</span>`);
+  if(g.ahead>0)items.push(`<span class="tag">领先 ${esc(base)} ${num(g.ahead)} 版</span>`);
+  if(g.upstream_gone)items.push('<span class="tag warn">远程上游已删</span>');
+  return `<div class="git-ref-bar">${items.join('')}</div>`;
+}
 function renderDetails(refresh=false){
   const h=historyPage,d=h.details;
   if(!d||!$('#receipt-body'))return;
@@ -229,7 +239,7 @@ function renderDetails(refresh=false){
     !points.length?'这条记录没有采样曲线。启动追踪后可查看变化。':
     Number.isFinite(summary?.observed_logical_delta_bytes)?`观察期间专用目录${summary.observed_logical_delta_bytes===0?'大小未变':'变化 '+diff(summary.observed_logical_delta_bytes)}`:'部分读数缺失，变化无法比较。';
   pane.innerHTML=`<div class="bill-title split"><div><h2 class="ellipsis" title="${esc(r.label)}">${esc(r.label)}</h2>
-    <p class="mini muted">${dateText(r.started_at)} · ${esc(state)}</p></div>
+    <p class="mini muted">${dateText(r.started_at)} · ${esc(state)}</p>${gitRefPills(r.git_ref)}</div>
     <span class="tag ${running||!warningRow(r)?'good':'warn'}"><i class="dot"></i>${esc(label)}</span></div>
     <div class="panel receipt-sum">
       <div class="values">${stats.map(([name,value,sym])=>`<div><span class="label">${icon(sym,15)}${name}</span><strong>${esc(value)}</strong></div>`).join('')}</div>
@@ -300,6 +310,7 @@ function receiptEvidence(d,notes,expanded){
     <div class="prose">
       <span class="selectable mono">${esc(r.run_id)}</span><br>
       ${shortSource(r)} · CPU 累计 ${duration(r.cpu_ms)} · 结算时峰值提交 ${size(r.peak_commit_bytes)} ${r.git_after?'· Git '+esc(r.git_after):''}
+      ${r.git_ref?`<p>分支基准 ${esc(r.git_ref.branch||'游离 HEAD')} @ <span class="mono">${esc(r.git_ref.head)}</span>${r.git_ref.base?` · 相对 ${esc(r.git_ref.base)} 落后 ${num(r.git_ref.behind??0)} / 领先 ${num(r.git_ref.ahead??0)}`:''}${r.git_ref.upstream_gone?' · 远程上游已删':''}</p>`:''}
       <p>首次结算临时文件 ${size(r.temp?.logical_bytes)}${r.temp?.complete===false?'（未完整统计）':''}</p>
       ${r.remaining!=null?`<p>退出后 ${duration(d.recordedAfter)} 仍运行 ${r.remaining} 个进程</p>`:''}
       ${d.processes?.length?`<p>${d.processes.map(p=>`${esc(p.name||'进程')} (${p.pid})`).join('、')}${d.further?' 等':''}</p>`:''}

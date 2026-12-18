@@ -32,6 +32,8 @@ pub struct Row {
     pub work: Option<Usage>,
     pub git_before: Option<String>,
     pub git_after: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<crate::git_check::GitRef>,
     pub holds: Vec<String>,
     pub reasons: Vec<String>,
     pub recoverable_count: usize,
@@ -67,6 +69,7 @@ pub(crate) fn row(h: &store::History) -> io::Result<Row> {
         work: None,
         git_before: None,
         git_after: None,
+        git_ref: None,
         holds: vec![],
         reasons: vec![],
         recoverable_count: 0,
@@ -87,6 +90,7 @@ pub(crate) fn row(h: &store::History) -> io::Result<Row> {
             out.work = b.work;
             out.git_before = Some(b.git_before.summary());
             out.git_after = Some(b.git_after.summary());
+            out.git_ref = b.git_ref;
             out.holds = b.holds;
             out.recoverable_count = b.recoverable_count;
         }
@@ -111,6 +115,7 @@ pub(crate) fn row(h: &store::History) -> io::Result<Row> {
                     out.codex_turns = ctx.codex_turns;
                     out.source = ctx.origin;
                     out.git_before = Some(ctx.git_before.summary());
+                    out.git_ref = ctx.git_ref;
                 }
                 out.holds.push("unfinished".into());
             }

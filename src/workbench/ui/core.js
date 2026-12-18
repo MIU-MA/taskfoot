@@ -41,6 +41,7 @@ const icons = {
   code:'m7 7-5 5 5 5m10 0 5-5-5-5M14 4l-4 16',
   star:'M12 2c0 7-3 10-10 10 7 0 10 3 10 10 0-7 3-10 10-10-7 0-10-3-10-10z',
   copy:'M8 8h12v13H8zM4 16H3V3h12v1',
+  branch:'M6 8.5v7M18 8.5c0 5.5-4 9.5-9.5 9.5M8.5 6a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM8.5 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM20.5 6a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z',
   clock:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2',
 };
 const icon = (key,size = 17) => `<svg class="icon" aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24"><path d="${icons[key] || icons.info}"/></svg>`;
@@ -111,6 +112,18 @@ function toast(text,bad=false){
   toastHandle=setTimeout(()=>node.className='',bad?6200:3400);
 }
 const fail = err => toast(err?.message||String(err),true);
+async function copyText(text,okMsg='已复制到剪贴板'){
+  try{
+    if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(text);toast(okMsg);return}
+  }catch{}
+  const area=document.createElement('textarea');
+  area.value=text;area.setAttribute('readonly','');
+  area.style.cssText='position:fixed;left:-9999px;opacity:0';
+  document.body.appendChild(area);area.select();
+  const ok=document.execCommand?.('copy');
+  area.remove();
+  if(ok)toast(okMsg);else toast('复制失败，请手动选中命令复制',true);
+}
 // A native close event can be queued until after the next modal opens.
 // Only the current session may display an async result or confirm its ticket.
 function finishModal(d){

@@ -2,7 +2,7 @@
 # All input is synthetic. Screenshots and receipts remain under target for inspection.
 [CmdletBinding()]
 param(
-    [ValidateSet('all','home','starter','live','disk','history','vault','cart','perf','tray')]
+    [ValidateSet('all','home','starter','live','disk','history','vault','cart','perf','tray','worktrees')]
     [string]$Suite = 'all',
     [switch]$Release,
     [switch]$KeepSamples
@@ -84,6 +84,38 @@ function Remove-TaskFootSpaceFixture([string]$Dir,[object[]]$Files) {
         Write-Warning "Extra test data left untouched in $Dir"
     }
 }
+function New-TaskFootGitFixture([string]$Dir) {
+    $git = @($env:ProgramW6432, $env:ProgramFiles, $env:LOCALAPPDATA) | Where-Object { $_ } | ForEach-Object {
+        Join-Path $_ 'Git\cmd\git.exe'; Join-Path $_ 'Programs\Git\cmd\git.exe'
+    } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (!$git) { throw 'Git for Windows is required for worktrees suite.' }
+    $repo = New-TaskFootTestDirectory $Dir 'repo'
+    $run = {
+        param([string]$At, [string[]]$GitArgs)
+        $p = Start-Process -FilePath $git -ArgumentList $GitArgs -WorkingDirectory $At -NoNewWindow -Wait -PassThru
+        if ($p.ExitCode -ne 0) { throw "git failed: $($GitArgs -join ' ')" }
+    }
+    $env:GIT_AUTHOR_NAME = 'TaskFoot Check'; $env:GIT_AUTHOR_EMAIL = 'check@taskfoot.local'
+    $env:GIT_COMMITTER_NAME = 'TaskFoot Check'; $env:GIT_COMMITTER_EMAIL = 'check@taskfoot.local'
+    & $run $repo @('init','-b','main')
+    [IO.File]::WriteAllText((Join-Path $repo '.gitignore'), "target/`n")
+    [IO.File]::WriteAllText((Join-Path $repo 'Cargo.toml'), "[package]`nname=`"demo`"`n")
+    $null = [IO.Directory]::CreateDirectory((Join-Path $repo 'src'))
+    [IO.File]::WriteAllText((Join-Path $repo 'src\main.rs'), "fn main() {}`n")
+    & $run $repo @('add','.')
+    & $run $repo @('commit','-m','initial')
+    $null = [IO.Directory]::CreateDirectory((Join-Path $repo 'target\debug'))
+    [IO.File]::WriteAllBytes((Join-Path $repo 'target\debug\main.bin'), (New-Object byte[] 262144))
+    $merged = Join-Path $Dir 'wt-merged'
+    & $run $repo @('worktree','add','-b','feat/merged',$merged)
+    $null = [IO.Directory]::CreateDirectory((Join-Path $merged 'target\debug'))
+    [IO.File]::WriteAllBytes((Join-Path $merged 'target\debug\sub.bin'), (New-Object byte[] 524288))
+    $dirty = Join-Path $Dir 'wt-dirty'
+    & $run $repo @('worktree','add','-b','feat/wip',$dirty)
+    [IO.File]::WriteAllText((Join-Path $dirty 'notes.txt'), 'uncommitted draft')
+    & $run $repo @('branch','chore/old-merged','HEAD')
+    return $repo
+}
 function Invoke-TaskFootVisualTest([string]$Case) {
     $name = 'ui-check-' + [guid]::NewGuid().ToString('N')
     $cwd = New-TaskFootTestDirectory $target $name
@@ -107,7 +139,9 @@ function Invoke-TaskFootVisualTest([string]$Case) {
         Write-Host "Selection sample: $temp"
     }
     $inputs = @()
+    $gitTarget = $null
     if ($Case -in @('home','history','disk','cart')) { $inputs = @(New-TaskFootSpaceFixture $temp ($Case -eq 'cart')) }
+    if ($Case -eq 'worktrees') { $gitTarget = New-TaskFootGitFixture $temp }
     try {
         if ($Case -eq 'cart') {
             $lock = [IO.File]::Open((Join-Path $temp 'locked.tmp'),[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
@@ -126,8 +160,8 @@ function Invoke-TaskFootVisualTest([string]$Case) {
         $info.EnvironmentVariables['GIT_CEILING_DIRECTORIES'] = $cwd
         $info.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = Join-Path $state 'TaskFoot\WebView'
         $info.EnvironmentVariables['LOCALAPPDATA'] = $state
-        $info.EnvironmentVariables['TEMP'] = $temp
-        $info.EnvironmentVariables['TMP'] = $temp
+        $info.EnvironmentVariables['TEMP'] = if ($gitTarget) { $gitTarget } else { $temp }
+        $info.EnvironmentVariables['TMP'] = if ($gitTarget) { $gitTarget } else { $temp }
         $job = [Diagnostics.Process]::Start($info)
         # The UI deadline is unchanged. Its outer controller additionally
         # waits for the test job to drain before releasing the profile.

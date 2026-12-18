@@ -234,6 +234,7 @@
 .t-green{background:var(--accent)}
 .t-amber{background:var(--amber)}
 .t-red{background:var(--red)}
+.t-base{background:var(--blue)}
 .drow>.inline{gap:2px}
 .dname{min-width:0}
 .dname>.index{width:18px;flex-shrink:0;color:var(--muted);font-size:12px}
@@ -250,8 +251,8 @@ dialog.batch{width:min(595px,90vw)}
 .batch .preview-items>div{padding-right:47px}
 .preview-items .btn{position:absolute;top:7px;right:6px}
 .holder code{flex-shrink:0}
-@media(max-width:1150px){#disk-side{display:none}.health{gap:2px}.health button{padding-inline:6px}.grades{gap:8px}.health button:nth-child(n+4):not(.active,.square){display:none}}
-@media(max-width:990px){.map-summary .tabs button{padding-inline:6px}.health button:nth-child(n+3):not(.active,.square){display:none}.sun-key{left:47%;width:52%}.sun-key>div{font-size:12px;gap:6px;grid-template-columns:9px minmax(0,1fr) 75px 60px}}
+@media(max-width:1150px){#disk-side{display:none}.health{gap:2px}.health button{padding-inline:6px}.grades{gap:8px}.health button:nth-child(n+4):not(.active,.square,.wt-trigger){display:none}}
+@media(max-width:990px){.map-summary .tabs button{padding-inline:6px}.health button:nth-child(n+3):not(.active,.square,.wt-trigger){display:none}.sun-key{left:47%;width:52%}.sun-key>div{font-size:12px;gap:6px;grid-template-columns:9px minmax(0,1fr) 75px 60px}}
 @media(max-height:720px){#map{height:clamp(113px,22vh,153px)}.disk-layout:has(#basket:not([hidden])) #map{height:103px}.health{padding-top:5px}.health+.disk-tool{margin:4px 0 7px}.disk-path{margin-bottom:7px}.drow.line{height:40px}.disk-table{min-height:105px}#basket{margin-top:7px;padding-block:6px}}
 @media(max-height:615px){.disk-layout:has(#basket:not([hidden])) .health{display:none}.disk-tool{margin:7px 0}.disk-data{padding-bottom:6px}.map-summary{padding-top:6px}}
 

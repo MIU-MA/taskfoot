@@ -1,7 +1,7 @@
 //! Per-run ledger, independent of the immutable v1 report. Only context and
 //! recovery receipts contain local file identities. No commands or prompts.
 use crate::{
-    git_check::{self, Git, State},
+    git_check::{self, Git, GitRef, State},
     report::size,
     store::{self, History},
 };
@@ -60,6 +60,8 @@ pub struct Context {
     pub work: DirectoryId,
     pub cwd: Option<DirectoryId>,
     pub git_before: Git,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<GitRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,6 +113,8 @@ pub struct Bill {
     pub work: Option<Usage>,
     pub git_before: Git,
     pub git_after: Git,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<GitRef>,
     pub checks: Review,
     pub work_checks: Review,
     pub holds: Vec<String>,
@@ -150,10 +154,13 @@ pub fn register(
 ) -> io::Result<Context> {
     let state = store::checked(&h.start)?;
     let cwd = disk::directory_id(workspace).ok();
-    let git_before = if origin == Source::Orca {
-        Git::new(State::NotChecked)
+    let (git_before, git_ref) = if origin == Source::Orca {
+        (Git::new(State::NotChecked), None)
     } else {
-        git_check::inspect(workspace)
+        (
+            git_check::inspect(workspace),
+            git_check::ref_snapshot(workspace),
+        )
     };
     let ctx = Context {
         codex_turns,
@@ -165,6 +172,7 @@ pub fn register(
         work: disk::directory_id(&state.path.join("work"))?,
         cwd,
         git_before,
+        git_ref,
     };
     state.publish("context.json", &ctx)?;
     Ok(ctx)
@@ -219,6 +227,17 @@ pub fn get(h: &History) -> io::Result<Bill> {
             .as_ref()
             .is_none_or(|s| OffsetDateTime::parse(s, &Rfc3339).is_err())
         || !b.holds.iter().all(|s| store::code(s))
+        || b.git_ref.as_ref().is_some_and(|g| {
+            g.head.is_empty()
+                || g.head.len() > 64
+                || !taskfoot::contracts::safe_display(&g.head)
+                || g.branch.as_deref().is_some_and(|s| {
+                    s.is_empty() || s.len() > 240 || !taskfoot::contracts::safe_display(s)
+                })
+                || g.base.as_deref().is_some_and(|s| {
+                    s.is_empty() || s.len() > 240 || !taskfoot::contracts::safe_display(s)
+                })
+        })
     {
         return Err(invalid());
     }
@@ -277,12 +296,15 @@ pub fn account(
         (instant - start).whole_milliseconds().try_into().ok()
     });
     let skip = outcome == Outcome::Interrupted;
-    let git_after = if skip {
-        Git::new(State::NotChecked)
+    let (git_after, git_ref) = if skip {
+        (Git::new(State::NotChecked), ctx.git_ref.clone())
     } else if ctx.cwd.is_some() && disk::directory_id(root).ok() == ctx.cwd {
-        git_check::inspect(root)
+        (
+            git_check::inspect(root),
+            git_check::ref_snapshot(root).or_else(|| ctx.git_ref.clone()),
+        )
     } else {
-        Git::new(State::Unknown)
+        (Git::new(State::Unknown), ctx.git_ref.clone())
     };
     let owner = store::load(ctx.owner)?;
     let original = context(&owner)?;
@@ -403,6 +425,7 @@ pub fn account(
         work: work.as_ref().map(Usage::from),
         git_before: ctx.git_before,
         git_after,
+        git_ref,
         checks,
         work_checks,
         holds,
@@ -644,6 +667,9 @@ pub fn render(b: &Bill) -> String {
         b.git_before.summary(),
         b.git_after.summary()
     );
+    if let Some(gref) = &b.git_ref {
+        let _ = writeln!(out, "分支基准    {}", gref.summary());
+    }
     let _ = writeln!(
         out,
         "作业进程    退出 {} · CPU {} · 峰值提交 {} · 当时仍运行 {}",

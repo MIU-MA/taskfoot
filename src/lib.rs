@@ -30,6 +30,8 @@ mod store;
 mod timeline;
 #[cfg(windows)]
 mod trace;
+#[cfg(windows)]
+mod worktrees;
 
 #[cfg(windows)]
 pub use command::dispatch;

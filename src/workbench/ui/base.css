@@ -92,6 +92,8 @@ input::placeholder{color:var(--hint);opacity:1}
 .tag{display:inline-flex;align-items:center;gap:5px;border-radius:5px;font-size:12px;white-space:nowrap;background:var(--field);padding:3px 7px;line-height:1.4;color:var(--muted)}
 .tag.good{color:var(--accent);background:var(--soft)}
 .tag.warn{color:var(--amber);background:var(--warm)}
+.tag.bad{color:var(--red);background:color-mix(in srgb,var(--red) 13%,transparent)}
+.tag.base{color:var(--blue);background:color-mix(in srgb,var(--blue) 12%,transparent)}
 .dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;vertical-align:middle;flex-shrink:0}
 .empty, .loading{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:48px max(15px,5%);gap:9px}
 .empty-ico{color:var(--accent);background:var(--soft);padding:13px;border-radius:16px;margin-bottom:10px}

@@ -304,6 +304,9 @@ pub struct Browse {
     rows: Vec<(String, Row)>,
 }
 impl Browse {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
     pub fn equivalent(&self, _: &Self) -> bool {
         false
     }

@@ -5,7 +5,9 @@ use super::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     ffi::OsString,
+    io,
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     ptr,
@@ -312,7 +314,7 @@ impl Browse {
                 "dependency":item.dependency_bytes,"archive":item.archive_bytes,"warnings":item.warnings}));
             keys.push(key);
         }
-        let view = json!({"root":root,"rows":rows,"ecosystems":inventory.insights.ecosystems,"large":{"logical":by_logical,"allocated":by_allocation},"logical":inventory.scan.logical_bytes,"allocated":inventory.stats.allocated_bytes,
+        let view = json!({"root":root,"is_git":desktop::is_git_root(&root),"rows":rows,"ecosystems":inventory.insights.ecosystems,"large":{"logical":by_logical,"allocated":by_allocation},"logical":inventory.scan.logical_bytes,"allocated":inventory.stats.allocated_bytes,
             "complete":inventory.scan.complete,"skipped":inventory.scan.skipped_entries,"entries":inventory.stats.entries_seen,
             "warnings":inventory.scan.warnings,"reasons":inventory.stats.skipped_by_reason,"count":inventory.stats.location_count,
             "elapsed":inventory.stats.elapsed_ms,"protected":inventory.scan.protected_bytes});
@@ -331,6 +333,9 @@ impl Browse {
             },
             view,
         ))
+    }
+    pub fn root(&self) -> &Path {
+        &self.root
     }
     fn index(&self, key: &str) -> Result<usize, String> {
         self.keys
@@ -400,6 +405,34 @@ impl Browse {
             json!({"name":row.path,"path":item.path(),"bytes":row.logical_bytes(),"count":row.file_count,"archive":row.archive_bytes>0}),
         )
     }
+}
+
+pub fn reveal_dir(path: &Path) -> Result<(), String> {
+    disk::directory_id(path).map_err(|_| CHANGED)?;
+    reveal(path)
+}
+
+pub fn worktrees(root: &Path, p: &Progress) -> Result<(Value, HashMap<String, PathBuf>), String> {
+    let report = desktop::worktrees(root, Some(p)).map_err(|e| match e.kind() {
+        io::ErrorKind::Interrupted => "已停止体检".to_owned(),
+        io::ErrorKind::NotFound => "当前目录及直接子目录中未发现本地 Git 仓库".to_owned(),
+        io::ErrorKind::PermissionDenied => {
+            "仓库包含自定义 Git 配置或权限受限，出于只读安全策略已跳过检查".to_owned()
+        }
+        _ => "无法完成 Git 工作树体检，请确认目录可读且本机已安装 Git".to_owned(),
+    })?;
+    let mut value = serde_json::to_value(&report).map_err(|_| CHANGED.to_owned())?;
+    let mut paths = HashMap::new();
+    if let Some(items) = value["worktrees"].as_array_mut() {
+        for (item, wt) in items.iter_mut().zip(&report.worktrees) {
+            if wt.verified && !wt.missing {
+                let key = Uuid::new_v4().to_string();
+                item["key"] = json!(key);
+                paths.insert(key, PathBuf::from(&wt.path));
+            }
+        }
+    }
+    Ok((value, paths))
 }
 
 fn decisions(

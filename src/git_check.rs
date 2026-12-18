@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
-    io::{self, BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read, Write},
     os::windows::{
         fs::{MetadataExt, OpenOptionsExt},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -96,7 +96,54 @@ impl Git {
     }
 }
 
-fn installed() -> Option<PathBuf> {
+/// Offline snapshot of the repository's branch, commit and local drift relative
+/// to the detected base ref (such as `origin/main`). Never accesses the network.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitRef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub head: String,
+    #[serde(default)]
+    pub detached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahead: Option<usize>,
+    #[serde(default)]
+    pub upstream_gone: bool,
+}
+
+impl GitRef {
+    pub fn summary(&self) -> String {
+        let mut out = if let Some(branch) = self.branch.as_deref() {
+            format!("{branch} @ {}", self.head)
+        } else {
+            format!("游离 HEAD @ {}", self.head)
+        };
+        if let Some(base) = self.base.as_deref() {
+            match (self.behind, self.ahead) {
+                (Some(0), Some(0)) => out.push_str(&format!(" · 与 {base} 同步")),
+                (Some(b), Some(a)) => {
+                    if b > 0 {
+                        out.push_str(&format!(" · 落后 {base} {b} 版"));
+                    }
+                    if a > 0 {
+                        out.push_str(&format!(" · 领先 {base} {a} 版"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if self.upstream_gone {
+            out.push_str(" · 远程上游已删");
+        }
+        out
+    }
+}
+
+pub(crate) fn installed() -> Option<PathBuf> {
     ["ProgramW6432", "ProgramFiles"]
         .iter()
         .filter_map(env::var_os)
@@ -162,10 +209,10 @@ fn direct_git(wrapper: &Path) -> Option<PathBuf> {
 // This private job contains only the Git checks for ONE inspection. It is
 // never the job used to observe a user's task. The worker may borrow the job
 // while starting a check, but must not keep it alive over pipe reads or wait().
-struct GitProbe(Weak<OwnedHandle>);
+pub(crate) struct GitProbe(Weak<OwnedHandle>);
 
 impl GitProbe {
-    fn spawn(&self, command: &mut Command) -> Option<Child> {
+    pub(crate) fn spawn(&self, command: &mut Command) -> Option<Child> {
         let job = self.0.upgrade()?;
         let mut child = command.spawn().ok()?;
         // SAFETY: both handles are live and the process handle came directly
@@ -179,10 +226,10 @@ impl GitProbe {
     }
 }
 
-fn bounded(
+pub(crate) fn bounded_with<T: Send + 'static>(
     timeout: Duration,
-    check: impl FnOnce(GitProbe) -> Option<Git> + Send + 'static,
-) -> Option<Git> {
+    check: impl FnOnce(GitProbe) -> Option<T> + Send + 'static,
+) -> Option<T> {
     // SAFETY: unnamed, non-inheritable job with a single owning handle.
     let raw = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
     if raw.is_null() {
@@ -223,7 +270,14 @@ fn bounded(
     result.ok().flatten()
 }
 
-fn start(probe: &GitProbe, git: &Path, root: &Path, args: &[&str]) -> Option<Child> {
+fn bounded(
+    timeout: Duration,
+    check: impl FnOnce(GitProbe) -> Option<Git> + Send + 'static,
+) -> Option<Git> {
+    bounded_with(timeout, check)
+}
+
+fn command_base(git: &Path, root: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(git);
     for (k, _) in env::vars_os() {
         if k.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
@@ -254,17 +308,71 @@ fn start(probe: &GitProbe, git: &Path, root: &Path, args: &[&str]) -> Option<Chi
             "core.preloadIndex=false",
         ])
         .args(args)
-        .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped());
+    cmd
+}
+
+pub(crate) fn start(probe: &GitProbe, git: &Path, root: &Path, args: &[&str]) -> Option<Child> {
+    let mut cmd = command_base(git, root, args);
+    cmd.stdin(Stdio::null());
     probe.spawn(&mut cmd)
 }
-fn invoke(probe: &GitProbe, git: &Path, root: &Path, args: &[&str]) -> Option<(i32, Vec<u8>)> {
+
+pub(crate) fn invoke(
+    probe: &GitProbe,
+    git: &Path,
+    root: &Path,
+    args: &[&str],
+) -> Option<(i32, Vec<u8>)> {
+    invoke_limit(probe, git, root, args, 1_048_576)
+}
+
+pub(crate) fn invoke_limit(
+    probe: &GitProbe,
+    git: &Path,
+    root: &Path,
+    args: &[&str],
+    limit: usize,
+) -> Option<(i32, Vec<u8>)> {
     let mut child = start(probe, git, root, args)?;
     let mut data = Vec::new();
-    let read = child.stdout.take()?.take(1_048_577).read_to_end(&mut data);
+    let read = child
+        .stdout
+        .take()?
+        .take(limit.saturating_add(1) as u64)
+        .read_to_end(&mut data);
     let code = child.wait().ok()?.code()?;
-    (read.is_ok() && data.len() <= 1_048_576).then_some((code, data))
+    (read.is_ok() && data.len() <= limit).then_some((code, data))
+}
+
+pub(crate) fn invoke_with_input(
+    probe: &GitProbe,
+    git: &Path,
+    root: &Path,
+    args: &[&str],
+    input: &[u8],
+    limit: usize,
+) -> Option<(i32, Vec<u8>)> {
+    let mut cmd = command_base(git, root, args);
+    cmd.stdin(Stdio::piped());
+    let mut child = probe.spawn(&mut cmd)?;
+    let mut stdin = child.stdin.take()?;
+    let mut stdout = child.stdout.take()?;
+    let mut data = Vec::new();
+    let read = thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            let _ = stdin.write_all(input);
+        });
+        let res = stdout
+            .by_ref()
+            .take(limit.saturating_add(1) as u64)
+            .read_to_end(&mut data);
+        let _ = writer.join();
+        res
+    });
+    let code = child.wait().ok()?.code()?;
+    (read.is_ok() && data.len() <= limit).then_some((code, data))
 }
 
 // Parse only the status letter and index mode. The NUL-delimited path may
@@ -306,7 +414,7 @@ fn index_coverage(probe: &GitProbe, git: &Path, root: &Path) -> Option<Limitatio
     }
 }
 
-fn ordinary(m: &fs::Metadata) -> bool {
+pub(crate) fn ordinary(m: &fs::Metadata) -> bool {
     m.file_attributes()
         & (FILE_ATTRIBUTE_REPARSE_POINT
             | FILE_ATTRIBUTE_OFFLINE
@@ -358,13 +466,27 @@ fn linked(root: &Path) -> Option<()> {
     Some(())
 }
 
-fn tracked(root: &Path, probe: &GitProbe) -> Option<Git> {
-    let git = installed()?;
-    // A repo-defined external clean/process filter could run code on status.
-    // Decline the check in this case. Ignore submodule worktrees as well.
+pub(crate) fn valid_git_root(path: &Path) -> bool {
+    if disk::directory_id(path).is_err() {
+        return false;
+    }
+    match fs::symlink_metadata(path.join(".git")) {
+        Ok(m)
+            if ordinary(&m)
+                && m.is_dir()
+                && matches!(fs::symlink_metadata(path.join(".git/commondir")), Err(e) if e.kind() == io::ErrorKind::NotFound) =>
+        {
+            true
+        }
+        Ok(m) if ordinary(&m) && m.is_file() && linked(path).is_some() => true,
+        _ => false,
+    }
+}
+
+pub(crate) fn has_custom_config(probe: &GitProbe, git: &Path, root: &Path) -> Option<bool> {
     let (status, _) = invoke(
         probe,
-        &git,
+        git,
         root,
         &[
             "config",
@@ -374,27 +496,122 @@ fn tracked(root: &Path, probe: &GitProbe) -> Option<Git> {
             r"^(filter\.|core\.worktree$|diff\.external$|include\.|includeif\.)",
         ],
     )?;
-    if status != 1 {
+    Some(status != 1)
+}
+
+pub(crate) fn clean_ref_text(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?.trim();
+    if text.is_empty() || text.len() > 240 || !taskfoot::contracts::safe_display(text) {
+        return None;
+    }
+    Some(text.to_owned())
+}
+
+pub(crate) fn resolve_base_ref(probe: &GitProbe, git: &Path, root: &Path) -> Option<String> {
+    if let Some((0, out)) = invoke(
+        probe,
+        git,
+        root,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    ) && let Some(name) = clean_ref_text(&out)
+        && invoke(
+            probe,
+            git,
+            root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/remotes/{name}"),
+            ],
+        )
+        .is_some_and(|(c, _)| c == 0)
+    {
+        return Some(name);
+    }
+    for (full, short) in [
+        ("refs/remotes/origin/main", "origin/main"),
+        ("refs/remotes/origin/master", "origin/master"),
+        ("refs/heads/main", "main"),
+        ("refs/heads/master", "master"),
+    ] {
+        if invoke(
+            probe,
+            git,
+            root,
+            &["rev-parse", "--verify", "--quiet", full],
+        )
+        .is_some_and(|(c, _)| c == 0)
+        {
+            return Some(short.to_owned());
+        }
+    }
+    None
+}
+
+/// Returns `(behind, ahead)` counts of `target` relative to `base`.
+pub(crate) fn ahead_behind(
+    probe: &GitProbe,
+    git: &Path,
+    root: &Path,
+    base: &str,
+    target: &str,
+) -> Option<(usize, usize)> {
+    let spec = format!("{base}...{target}");
+    let (0, out) = invoke(
+        probe,
+        git,
+        root,
+        &["rev-list", "--left-right", "--count", &spec],
+    )?
+    else {
+        return None;
+    };
+    let text = std::str::from_utf8(&out).ok()?.trim();
+    let mut parts = text.split_whitespace();
+    let behind = parts.next()?.parse::<usize>().ok()?;
+    let ahead = parts.next()?.parse::<usize>().ok()?;
+    (parts.next().is_none()).then_some((behind, ahead))
+}
+
+fn tracked(root: &Path, probe: &GitProbe, default_autocrlf: bool) -> Option<Git> {
+    let git = installed()?;
+    // A repo-defined external clean/process filter could run code on status.
+    // Decline the check in this case. Ignore submodule worktrees as well.
+    if has_custom_config(probe, &git, root)? {
         return Some(Git::incomplete(Limitation::CustomConfiguration));
     }
     if let Some(why) = index_coverage(probe, &git, root) {
         return Some(Git::incomplete(why));
     }
-    let (status, items) = invoke(
-        probe,
-        &git,
-        root,
-        &[
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--no-renames",
-            "--untracked-files=normal",
-            "--ignore-submodules=all",
-            "--",
-            ".",
-        ],
-    )?;
+    let use_autocrlf = default_autocrlf
+        && invoke(
+            probe,
+            &git,
+            root,
+            &["config", "--local", "--get", "core.autocrlf"],
+        )
+        .is_some_and(|(code, _)| code != 0);
+    let mut args = Vec::with_capacity(11);
+    if use_autocrlf {
+        args.extend(["-c", "core.autocrlf=true"]);
+    }
+    args.extend([
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--untracked-files=normal",
+        "--ignore-submodules=all",
+        "--",
+        ".",
+    ]);
+    let (status, items) = invoke(probe, &git, root, &args)?;
     if status != 0 {
         return None;
     }
@@ -414,7 +631,7 @@ fn tracked(root: &Path, probe: &GitProbe) -> Option<Git> {
     Some(out)
 }
 
-pub fn inspect(path: &Path) -> Git {
+fn inspect_inner(path: &Path, default_autocrlf: bool) -> Git {
     let unknown = Git::new(State::Unknown);
     let Ok(identity) = disk::directory_id(path) else {
         return unknown;
@@ -430,11 +647,87 @@ pub fn inspect(path: &Path) -> Git {
         _ => return unknown,
     }
     let root = path.to_path_buf();
-    let response = bounded(Duration::from_secs(3), move |probe| tracked(&root, &probe));
+    let response = bounded(Duration::from_secs(3), move |probe| {
+        tracked(&root, &probe, default_autocrlf)
+    });
     if disk::directory_id(path).ok() != Some(identity) {
         return unknown;
     }
     response.unwrap_or(unknown)
+}
+
+pub fn inspect(path: &Path) -> Git {
+    inspect_inner(path, false)
+}
+
+/// Read-only worktree inspection: defaults unset local `core.autocrlf` to
+/// `true` so clean Windows checkouts (CRLF on disk, LF in index) are not
+/// falsely flagged dirty when system/global Git config is isolated.
+pub(crate) fn inspect_worktree(path: &Path) -> Git {
+    inspect_inner(path, true)
+}
+
+pub fn ref_snapshot(path: &Path) -> Option<GitRef> {
+    let identity = disk::directory_id(path).ok()?;
+    if !valid_git_root(path) {
+        return None;
+    }
+    let root = path.to_path_buf();
+    let result = bounded_with(Duration::from_millis(1500), move |probe| {
+        let git = installed()?;
+        if has_custom_config(&probe, &git, &root)? {
+            return None;
+        }
+        let (0, head_out) = invoke(&probe, &git, &root, &["rev-parse", "--short=7", "HEAD"])?
+        else {
+            return None;
+        };
+        let head = clean_ref_text(&head_out)?;
+        let branch = invoke(
+            &probe,
+            &git,
+            &root,
+            &["symbolic-ref", "--quiet", "--short", "HEAD"],
+        )
+        .and_then(|(code, out)| (code == 0).then(|| clean_ref_text(&out)).flatten());
+        let detached = branch.is_none();
+        let base = resolve_base_ref(&probe, &git, &root);
+        let (behind, ahead) = base
+            .as_deref()
+            .and_then(|b| ahead_behind(&probe, &git, &root, b, "HEAD"))
+            .map_or((None, None), |(b, a)| (Some(b), Some(a)));
+        let upstream_gone = branch.as_deref().is_some_and(|b| {
+            let full = format!("refs/heads/{b}");
+            invoke(
+                &probe,
+                &git,
+                &root,
+                &[
+                    "for-each-ref",
+                    "--format=%(upstream:track,nobracket)",
+                    &full,
+                ],
+            )
+            .is_some_and(|(code, out)| {
+                code == 0
+                    && std::str::from_utf8(&out)
+                        .ok()
+                        .is_some_and(|s| s.trim() == "gone")
+            })
+        });
+        Some(GitRef {
+            branch,
+            head,
+            detached,
+            base,
+            behind,
+            ahead,
+            upstream_gone,
+        })
+    });
+    (disk::directory_id(path).ok() == Some(identity))
+        .then_some(result)
+        .flatten()
 }
 
 #[cfg(test)]

@@ -18,6 +18,7 @@ pub const HELP: &str = " · Windows 任务内存与磁盘追踪
   taskfoot verify <run-id> [--json]
   taskfoot review --root <dir> [--top 1..128] [--json]
                   [--space [--by-allocated] [--probe-seconds 1..30] [--since <baseline-id|latest>] [--out <new.html>]]
+  taskfoot worktrees [--root <dir>] [--json]
   taskfoot baseline --root <dir> [--top 1..128] [--by-allocated] [--json]
   taskfoot baselines --root <dir> [--top 1..128] [--json]
   taskfoot changes --root <dir> --since <baseline-id|latest> [--json]
@@ -35,6 +36,7 @@ pub const HELP: &str = " · Windows 任务内存与磁盘追踪
   taskfoot quarantine <run-id> --confirm <token> [--json]
   taskfoot restore <run-id> --confirm <token> [--json]
 review 检查 Git、缓存特征和文件共享冲突，只读。plan 预览每处确认码。
+worktrees 只读体检 Git 工作树、本地分支落后/已合入状态与跨工作树重复构建缓存，不联网也不删除。
 review --space 复核留存最大的几个位置，短暂检查文件占用和保护原因，不运行 Git。
 加 --since 对照手动保存的基线，按当前排行查看变化，未入选过的位置可能早已存在。
 加 --out 导出到盘点范围外的本地新文件。含相对名称，请在分享前复核。

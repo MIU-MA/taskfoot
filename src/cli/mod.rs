@@ -9,6 +9,7 @@ pub enum Action {
     Version,
     Scan(ScanOptions),
     Review(PathBuf, usize),
+    Worktrees(Option<PathBuf>),
     Locations(LocationOptions),
     Baseline(PathBuf, usize, bool),
     Baselines(PathBuf, usize),
@@ -320,6 +321,21 @@ pub fn parse(mut args: Vec<OsString>) -> Option<(Action, bool)> {
                 }),
                 _ => Action::Review(root?, n),
             }
+        }
+        "worktrees" => {
+            let mut it = args.into_iter();
+            let mut root = None;
+            while let Some(k) = it.next() {
+                if k != "--root" || root.is_some() {
+                    return None;
+                }
+                let value = it.next()?;
+                if value.is_empty() || value.to_string_lossy().starts_with("--") {
+                    return None;
+                }
+                root = Some(PathBuf::from(value));
+            }
+            Action::Worktrees(root)
         }
         "vault" if args.is_empty() => Action::Vault,
         "bill" if args.len() == 1 => Action::Bill(parse_id(&args[0])?),

@@ -270,6 +270,15 @@ pub fn interactive(root: &Path, progress: &Progress) -> io::Result<Inventory> {
     )
 }
 
+/// Bounded interactive scan for per-worktree artifact & ecosystem breakdown.
+pub fn interactive_bounded(
+    root: &Path,
+    budget: Budget,
+    progress: Option<&Progress>,
+) -> io::Result<Inventory> {
+    observed(root, budget, Some(32), Selection::Interactive, progress)
+}
+
 fn observed(
     root: &Path,
     budget: Budget,
@@ -702,7 +711,10 @@ impl Scan<'_> {
                     return true;
                 };
                 let name = entry.name.to_lowercase();
-                if self.interactive && name == ".git" && entry.attrs & FILE_ATTRIBUTE_DIRECTORY == 0
+                if self.interactive
+                    && path != "."
+                    && name == ".git"
+                    && entry.attrs & FILE_ATTRIBUTE_DIRECTORY == 0
                 {
                     ecology = ecology.linked();
                 }

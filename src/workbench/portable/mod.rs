@@ -373,6 +373,15 @@ pub fn history(op: &str, data: &Value, _: &Progress, _: Option<&Path>) -> Result
             "summary":{"max_rss":entry.points.iter().filter_map(|p|p.rss).max(),"signals":[]}}}),
     )
 }
+pub fn reveal_dir(path: &Path) -> Result<(), String> {
+    reveal(path)
+}
+pub fn worktrees(
+    _: &Path,
+    _: &Progress,
+) -> Result<(Value, std::collections::HashMap<String, PathBuf>), String> {
+    Err("Git 工作树体检当前仅支持 Windows 本地工作区".into())
+}
 pub fn manage(_: &str, _: Uuid, _: &str, _: Option<&Path>, _: bool) -> ResultData {
     Err(READ_ONLY.into())
 }

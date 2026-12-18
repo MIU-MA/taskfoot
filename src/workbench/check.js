@@ -490,6 +490,26 @@
         if(await request('tray'))throw new Error('still registered');
         result.checks.push('unregister this window only');
       }
+      if(boot.suite==='worktrees'){
+        openPage('disk');
+        await wait(()=>$('.shortcut')&&disk.places?.temp,'disk ready for git repo');
+        actions.shortcut('temp');
+        await wait(()=>!disk.job&&disk.view?.is_git&&$('.wt-trigger'),'git repo detected with worktree trigger');
+        setTheme('light');await shot('disk-git');
+        $('.wt-trigger').click();
+        await wait(()=>dialog.open&&$$('.wt-card').length===3&&$('.wt-callout')&&$('.wt-branch-row')&&$$('[data-do=copyWtCmd]',dialog).length>=2,'worktree health modal loaded with green reclaimable worktree and branch');
+        if(dialog.scrollWidth>dialog.clientWidth+2)result.errors.push('overflow wt-modal');
+        await shot('worktrees-light');
+        setTheme('dark');await shot('worktrees-dark');
+        setTheme('light');
+        const scanBtn=$$('[data-do=worktreeScan]',dialog).at(1);
+        if(!scanBtn)throw new Error('missing worktree scan button');
+        const prevRoot=disk.view.root;
+        scanBtn.click();
+        await wait(()=>!dialog.open&&!disk.job&&disk.view?.root&&disk.view.root!==prevRoot,'opaque key switches disk scan to linked worktree');
+        await request('resize');await pause(150);
+        await shot('worktrees-small');
+      }
       if(boot.suite==='live') {
         await request('resize');await shot('small');
       }

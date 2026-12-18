@@ -51,6 +51,10 @@ function launchEntries(rows,processes){
   const quick='快捷操作';
   add(quick,'启动追踪','plus','run watch 运行 命令','填写命令',()=>actions.launch());
   add(quick,'选择文件夹','folder','open 目录 磁盘 扫描','只读盘点',()=>choosePlace('folder'));
+  if(boot.platform==='windows'){
+    add(quick,'Git 工作树体检','branch','git worktree branch 分支 漂移 清理 体检',
+      disk.view&&(disk.view.is_git||disk.view.ecosystems?.worktrees)?'检查当前扫描目录':'选择本地仓库',()=>actions.worktreesSmart());
+  }
   add(quick,'任务时间轴','history','history timeline 按日 账单','最近任务',()=>openPage('history',{mode:'activity'}));
   for(const [place,[label,sym,english]] of Object.entries(shortcuts)){
     add(quick,place==='profile'?'从个人文件夹选择':'扫描'+label,sym,english+' 磁盘',english,()=>choosePlace(place));

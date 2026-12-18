@@ -43,13 +43,14 @@ async function scanFolder(target,trail=[],drill=false){
   if(!target||ui.page!=='disk')return;
   leaveScan();
   const receipt=!drill&&target.run?target:null;
-  const refresh=!drill&&(target===disk.view?.root||receipt&&disk.receipt===receipt)&&!!$('#crumbs');
+  const wtKey=!drill&&target.worktree?target:null;
+  const refresh=!drill&&!wtKey&&(target===disk.view?.root||receipt&&disk.receipt===receipt)&&!!$('#crumbs');
   if(!refresh)disk.observer?.disconnect();
-  const path=drill?disk.view.root+(boot.platform==='windows'?'\\':'/')+target.name:receipt?(receipt.dir==='work'?'任务工作目录':'任务临时目录'):target;
+  const path=drill?disk.view.root+(boot.platform==='windows'?'\\':'/')+target.name:wtKey?(wtKey.label||'Git 工作树'):receipt?(receipt.dir==='work'?'任务工作目录':'任务临时目录'):target;
   if(!refresh)heading('磁盘空间','',action('stopScan','停止','close'));
   title('scanning');
   if(!refresh)$('#body').innerHTML=`<section class="panel scan-wait"><i class="spinner"></i><h2>正在统计文件大小</h2><p class="selectable">${esc(disk.hidden?'已隐藏根路径':path)}</p><small id="scan-count">正在检查目录…</small></section>`;
-  const task=drill?request('drill',{key:target.key}):request('scan',{...(receipt||{root:target}),revision:refresh?disk.view.revision:null});
+  const task=drill?request('drill',{key:target.key}):wtKey?request('worktree_scan',{key:wtKey.worktree}):request('scan',{...(receipt||{root:target}),revision:refresh?disk.view.revision:null});
   const progress=async()=>{
     const value=await request('progress',task.id).catch(()=>null);
     if(task===disk.job&&value!=null&&$('#scan-count'))$('#scan-count').textContent=`已查看 ${num(value)} 项`;
@@ -250,7 +251,7 @@ views.disk={
     const epoch=ui.epoch;
     if(!disk.places)disk.places=await request('places').catch(()=>({}));
     if(epoch!==ui.epoch)return;
-    if(typeof path==='string'||path?.run)scanFolder(path);
+    if(typeof path==='string'||path?.run||path?.worktree)scanFolder(path);
     else if(disk.view)diskRender();
     else diskPlace();
   },

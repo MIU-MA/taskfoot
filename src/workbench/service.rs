@@ -169,6 +169,7 @@ struct Service {
     stale: bool,
     pending: Option<Pending>,
     workspaces: HashMap<Uuid, PathBuf>,
+    worktree_paths: HashMap<String, PathBuf>,
 }
 impl Service {
     fn handle(&mut self, call: Call, p: &Progress, proxy: &EventLoopProxy<Notice>) -> ResultData {
@@ -232,6 +233,49 @@ impl Service {
             "reveal" => {
                 self.current()?.reveal(string(&data, "key")?)?;
                 Ok(Value::Null)
+            }
+            "worktrees" => {
+                let target = if let Ok(root) = string(&data, "root") {
+                    PathBuf::from(root)
+                } else if let Some(b) = self.browse.as_deref() {
+                    b.root().to_path_buf()
+                } else {
+                    std::env::current_dir().map_err(|_| BAD.to_owned())?
+                };
+                let (value, paths) = platform::worktrees(&target, p)?;
+                if p.cancelled() {
+                    return Err("已停止体检".into());
+                }
+                self.worktree_paths = paths;
+                Ok(value)
+            }
+            "worktree_reveal" => {
+                let path = self
+                    .worktree_paths
+                    .get(string(&data, "key")?)
+                    .ok_or(CHANGED)?;
+                platform::reveal_dir(path)?;
+                Ok(Value::Null)
+            }
+            "worktree_scan" => {
+                self.pending = None;
+                let path = self
+                    .worktree_paths
+                    .get(string(&data, "key")?)
+                    .cloned()
+                    .ok_or(CHANGED)?;
+                let (browse, mut value) = Browse::scan(&path, p)?;
+                if p.cancelled() {
+                    return Err("已停止扫描".into());
+                }
+                #[cfg(windows)]
+                browse.restore_marks(&self.basket, &mut value);
+                self.stale = false;
+                self.revision = Uuid::new_v4().to_string();
+                value["revision"] = json!(self.revision);
+                value["basket"] = self.basket.snapshot();
+                self.browse = Some(Arc::new(browse));
+                Ok(value)
             }
             "launch" => {
                 let (id, cwd) = launch(&data, proxy)?;

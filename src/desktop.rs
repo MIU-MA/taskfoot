@@ -191,6 +191,19 @@ pub fn browser_profile() -> io::Result<std::path::PathBuf> {
     Ok(dir.path)
 }
 
+pub use crate::worktrees::WorktreeReport;
+
+pub fn is_git_root(path: &std::path::Path) -> bool {
+    crate::git_check::valid_git_root(path)
+}
+
+pub fn worktrees(
+    root: &std::path::Path,
+    progress: Option<&crate::disk::Progress>,
+) -> io::Result<WorktreeReport> {
+    crate::worktrees::inspect(root, progress)
+}
+
 /// Historical identifiers, never a path supplied by the web page.
 pub fn task_location(
     id: Uuid,
