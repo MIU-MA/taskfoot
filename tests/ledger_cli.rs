@@ -1125,7 +1125,7 @@ fn brief_mode_is_opt_in_and_links_only_the_persisted_bill() {
     assert!(
         !stderr.contains("dep.js") && !stderr.contains(r":\") && !stderr.contains("合成 workspace")
     );
-    assert!(stderr.lines().count() <= 6);
+    assert!(stderr.lines().count() <= 8);
     let bill = c.json(&["bill", &id], 0);
     assert_eq!(bill["exit_code"], 7);
     assert_eq!(bill["temp"]["logical_bytes"], 4096);

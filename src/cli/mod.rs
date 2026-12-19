@@ -392,9 +392,9 @@ pub fn parse(mut args: Vec<OsString>) -> Option<(Action, bool)> {
                 },
             )
         }
-        "show" | "verify" if args.len() == 1 => {
+        "show" | "verify" | "recheck" if args.len() == 1 => {
             let id = parse_id(&args[0])?;
-            Action::History(id, command == "verify")
+            Action::History(id, matches!(command.as_str(), "verify" | "recheck"))
         }
         _ => return None,
     };

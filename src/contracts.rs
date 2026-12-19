@@ -16,6 +16,7 @@ pub const HELP: &str = " · Windows 任务内存与磁盘追踪
   taskfoot scan --brief --root <dir> [--top 0..128] [--deep] [--by-allocated]
   taskfoot show <run-id> [--json]
   taskfoot verify <run-id> [--json]
+  taskfoot recheck <run-id> [--json]
   taskfoot review --root <dir> [--top 1..128] [--json]
                   [--space [--by-allocated] [--probe-seconds 1..30] [--since <baseline-id|latest>] [--out <new.html>]]
   taskfoot worktrees [--root <dir>] [--json]

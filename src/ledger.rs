@@ -588,10 +588,17 @@ pub fn receipt(b: &Bill) -> String {
     } else if b.recoverable_count > 0 {
         let _ = write!(text, " · {} 处缓存待核验", b.recoverable_count);
     }
+    let complete =
+        b.temp.as_ref().is_some_and(|u| u.complete) && b.work.as_ref().is_none_or(|u| u.complete);
+    let review = b.temp.as_ref().map_or(0, |u| u.review_bytes);
+    let protected = b.temp.as_ref().map_or(0, |u| u.protected_bytes);
+    let other = b.temp.as_ref().map_or(0, |u| u.other_bytes);
     let _ = write!(
         text,
-        "\n终端账单    taskfoot bill {0}\n桌面账单    taskfoot-gui --bill {0}",
-        b.run_id
+        "\n\u{8bca}\u{65ad}\u{7ed3}\u{8bba}    {conclusion}\n\u{5904}\u{7406}\u{5efa}\u{8bae}    {advice}\n\u{7ec8}\u{7aef}\u{8d26}\u{5355}    taskfoot bill {id}\n\u{684c}\u{9762}\u{8d26}\u{5355}    taskfoot-gui --bill {id}",
+        id = b.run_id,
+        conclusion = crate::report::conclusion(&b.holds, complete, review, protected, other),
+        advice = crate::report::next_step(&b.holds, complete, review, protected, other)
     );
     text
 }
@@ -629,6 +636,21 @@ pub fn brief(b: &Bill) -> String {
             b.recoverable_count, b.run_id
         );
     }
+    let complete =
+        b.temp.as_ref().is_some_and(|u| u.complete) && b.work.as_ref().is_none_or(|u| u.complete);
+    let review = b.temp.as_ref().map_or(0, |u| u.review_bytes);
+    let protected = b.temp.as_ref().map_or(0, |u| u.protected_bytes);
+    let other = b.temp.as_ref().map_or(0, |u| u.other_bytes);
+    let _ = writeln!(
+        out,
+        "诊断结论    {}",
+        crate::report::conclusion(&b.holds, complete, review, protected, other)
+    );
+    let _ = writeln!(
+        out,
+        "处理建议    {}",
+        crate::report::next_step(&b.holds, complete, review, protected, other)
+    );
     let _ = writeln!(out, "资源账单    taskfoot bill {}", b.run_id);
     out
 }
@@ -712,5 +734,20 @@ pub fn render(b: &Bill) -> String {
         }
     }
     out.push_str("仅为结束时快照。未见共享冲突不保证无人使用，隔离不会释放磁盘空间。\n");
+    let complete =
+        b.temp.as_ref().is_some_and(|u| u.complete) && b.work.as_ref().is_none_or(|u| u.complete);
+    let review = b.temp.as_ref().map_or(0, |u| u.review_bytes);
+    let protected = b.temp.as_ref().map_or(0, |u| u.protected_bytes);
+    let other = b.temp.as_ref().map_or(0, |u| u.other_bytes);
+    let _ = writeln!(
+        out,
+        "\n\u{8bca}\u{65ad}\u{7ed3}\u{8bba}    {}",
+        crate::report::conclusion(&b.holds, complete, review, protected, other)
+    );
+    let _ = writeln!(
+        out,
+        "\n\u{5904}\u{7406}\u{5efa}\u{8bae}    {}",
+        crate::report::next_step(&b.holds, complete, review, protected, other)
+    );
     out
 }

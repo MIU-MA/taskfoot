@@ -585,6 +585,31 @@ pub fn caution(probe: &LocationProbe) -> Option<&'static str> {
     }
     None
 }
+
+fn comparison_conclusion(c: &Comparison) -> &'static str {
+    if !c.comparable || !c.warnings.is_empty() {
+        "无法确认目录变化"
+    } else if c.decrease_bytes.is_some_and(|v| v > 0) {
+        "目录内容减少"
+    } else if c.decrease_bytes.is_some_and(|v| v < 0) {
+        "目录内容增加"
+    } else {
+        "目录内容未变化"
+    }
+}
+
+fn comparison_step(c: &Comparison) -> &'static str {
+    if !c.warnings.is_empty() || !c.comparable {
+        "先解决警告并确认原目录身份，再把变化当作证据"
+    } else if c.decrease_bytes.is_some_and(|v| v > 0) {
+        "先确认减少的是可重建缓存，再人工处理剩余复核项"
+    } else if c.decrease_bytes.is_some_and(|v| v < 0) {
+        "目录变大，先查看新增文件和运行中的进程"
+    } else {
+        "没有观察到目录变化，无需按这次结果处理"
+    }
+}
+
 impl Model {
     pub fn live(&self) -> Option<Uuid> {
         let data = self.evidence()?;
@@ -793,11 +818,13 @@ impl Model {
                     .collect::<Vec<_>>()
                     .join("\n");
                 return Some(format!(
-                    "{delta}\n\n任务编号  {}\n首次  {}\n本次  {}\n\n{}\n仅复测任务专用 tmp。变化不能证明磁盘已释放。",
+                    "复测结论  {}\n{delta}\n\n任务编号  {}\n首次  {}\n本次  {}\n\n{}\n处理建议  {}\n仅复测任务专用 tmp。变化不能证明磁盘已释放。",
+                    comparison_conclusion(&c),
                     c.run_id,
                     amount(c.before_bytes),
                     amount(c.after_bytes),
-                    warnings
+                    warnings,
+                    comparison_step(&c)
                 ));
             }
         }

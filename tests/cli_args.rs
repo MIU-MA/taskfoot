@@ -11,7 +11,10 @@ fn display_version_is_consistent_with_the_package_and_cli_help() {
     assert_eq!(String::from_utf8(version.stdout).unwrap().trim(), displayed);
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(
-        help.starts_with(&displayed) && help.contains("--space") && help.contains("--cargo-target")
+        help.starts_with(&displayed)
+            && help.contains("--space")
+            && help.contains("--cargo-target")
+            && help.contains("recheck <run-id>")
     );
 }
 

@@ -368,7 +368,7 @@ function directoryDetails(row,a,running){
   return `<div class="panel block dirs">
     <div class="split"><h3>专用目录</h3><div id="measure-action">${!running?action('measure','复测当前占用','refresh','tight'):''}</div></div>
     ${parts}${compared}
-    ${boot.platform==='windows'&&row.source==='command'&&!running?`<div class="split"><span class="mini muted" id="check-result">仅统计登记范围内的文件</span>${action('verify','核对临时目录',null,'plain tight')}</div>`:''}
+    ${boot.platform==='windows'&&row.source==='command'&&!running?`<div class="split"><span class="mini muted" id="check-result">仅统计登记范围内的文件</span>${action('verify','一键复测',null,'plain tight')}</div>`:''}
    </div>`;
 }
 function receiptEvidence(d,notes,expanded){
@@ -459,8 +459,12 @@ Object.assign(actions,{
     const node=$('#check-result');
     if(historyPage.run!==id||!node)return;
     const change=result.decrease_bytes;
-    node.textContent=result.comparable&&change!=null?
-      `比首次结算（${size(result.before_bytes)}）${change===0?'无变化':change>0?'减少 '+size(change):'增加 '+size(-change)}`:'目录或计量不完整，无法比较';
+    const comparable=result.comparable&&change!=null;
+    const headline=comparable?(change===0?'目录内容未变化':change>0?'目录内容减少 '+size(change):'目录内容增加 '+size(-change)):'无法确认目录变化';
+    const advice=!comparable||result.warnings?.length?'先解决提示并确认原目录身份，再把变化当作证据':
+      change>0?'先确认减少的是可重建缓存，再人工处理剩余复核项':
+      change<0?'先查看新增文件和运行中的进程':'无需按这次结果处理';
+    node.textContent=`${headline} ? ${advice}`;
   },
   taskPath(dir){openPage('disk',{run:historyPage.run,dir})},
   plan:showPlan,

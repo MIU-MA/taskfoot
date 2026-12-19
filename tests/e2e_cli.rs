@@ -195,6 +195,8 @@ fn a01_a09_threshold_history_and_identity() {
     let human = c.invoke(&["verify", &id], 0);
     assert!(clean(&human.stdout).contains("目录留存减少 64 MiB"));
     assert!(clean(&human.stdout).contains("无法推断物理空间释放量"));
+    let alias = c.invoke(&["recheck", &id], 0);
+    assert!(clean(&alias.stdout).contains("处理建议"));
     fs::rename(&tmp, c.dir.join("original")).unwrap();
     for replace in [false, true] {
         if replace {

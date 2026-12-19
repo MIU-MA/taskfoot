@@ -202,6 +202,74 @@ fn notes(out: &mut String, warnings: &[String]) {
         let _ = writeln!(out, "提示        {}", explain(w));
     }
 }
+
+/// Turn the evidence already present in a report into one short, actionable
+/// next step. This deliberately avoids calling anything safe to delete.
+pub fn next_step(
+    holds: &[String],
+    complete: bool,
+    review_bytes: u64,
+    protected_bytes: u64,
+    other_bytes: u64,
+) -> &'static str {
+    if holds
+        .iter()
+        .any(|v| v == "live_descendant" || v == "unknown_processes")
+    {
+        "先保留目录，确认仍运行进程的用途，再运行 recheck"
+    } else if !complete || holds.iter().any(|v| v == "incomplete_scan") {
+        "扫描不完整，先重新扫描或扩大预算，再处理任何文件"
+    } else if review_bytes > 0 {
+        "打开复核清单，逐项确认可重建性后再人工处理"
+    } else if protected_bytes > 0 || other_bytes > 0 {
+        "先保留受保护和未分类内容，定位最大文件后再复测"
+    } else {
+        "没有发现可复核内容，若仍有占用请检查项目目录和共享缓存"
+    }
+}
+
+pub fn conclusion(
+    holds: &[String],
+    complete: bool,
+    review_bytes: u64,
+    protected_bytes: u64,
+    other_bytes: u64,
+) -> &'static str {
+    if !complete || !holds.is_empty() {
+        "先保留，当前证据不足以处理目录"
+    } else if review_bytes > 0 {
+        "发现可复核内容，但不等于可以直接删除"
+    } else if protected_bytes > 0 || other_bytes > 0 {
+        "发现受保护或未分类内容，建议保留"
+    } else {
+        "未发现值得复核的内容"
+    }
+}
+
+pub fn comparison_conclusion(c: &Comparison) -> &'static str {
+    if !c.comparable || !c.warnings.is_empty() {
+        "无法确认目录变化"
+    } else if c.decrease_bytes.is_some_and(|v| v > 0) {
+        "目录内容减少"
+    } else if c.decrease_bytes.is_some_and(|v| v < 0) {
+        "目录内容增加"
+    } else {
+        "目录内容未变化"
+    }
+}
+
+pub fn comparison_step(c: &Comparison) -> &'static str {
+    if !c.warnings.is_empty() || !c.comparable {
+        "先解决警告并确认原目录身份，再把变化当作证据"
+    } else if c.decrease_bytes.is_some_and(|v| v > 0) {
+        "先确认减少的是可重建缓存而非成果，再人工处理剩余复核项"
+    } else if c.decrease_bytes.is_some_and(|v| v < 0) {
+        "目录变大，先查看新增文件和运行中的进程"
+    } else {
+        "没有观察到目录变化，无需按这次结果处理"
+    }
+}
+
 pub fn render_scan(s: &ScanResult, top: usize, run: Option<&ReportV1>) -> String {
     let mut out = String::new();
     let scope = match s.scope {
@@ -279,7 +347,29 @@ pub fn render_scan(s: &ScanResult, top: usize, run: Option<&ReportV1>) -> String
         notes(&mut out, &p.warnings);
         let _ = writeln!(
             out,
-            "下一步      taskfoot show {}\n人工复核后  taskfoot verify {}",
+            "诊断结论    {}",
+            conclusion(
+                &r.holds,
+                s.complete,
+                s.review_bytes,
+                s.protected_bytes,
+                s.other_bytes
+            )
+        );
+        let _ = writeln!(
+            out,
+            "处理建议    {}",
+            next_step(
+                &r.holds,
+                s.complete,
+                s.review_bytes,
+                s.protected_bytes,
+                s.other_bytes
+            )
+        );
+        let _ = writeln!(
+            out,
+            "查看账单    taskfoot show {}\n一键复测    taskfoot recheck {}",
             r.run_id, r.run_id
         );
     }
@@ -365,6 +455,8 @@ pub fn difference(c: &Comparison) -> String {
         None => out.push_str("无法比较，目录变化量未知。\n"),
     }
     notes(&mut out, &c.warnings);
+    let _ = writeln!(out, "复测结论    {}", comparison_conclusion(c));
+    let _ = writeln!(out, "处理建议    {}", comparison_step(c));
     out
 }
 #[cfg(test)]
@@ -400,5 +492,25 @@ mod tests {
                 .decrease_bytes
                 .is_none()
         );
+    }
+
+    #[test]
+    fn advice_prioritizes_holds_and_explains_recheck() {
+        assert!(next_step(&["live_descendant".into()], true, 1, 0, 0).contains("recheck"));
+        assert!(next_step(&[], false, 1, 0, 0).contains("扫描"));
+        assert!(next_step(&[], true, 1, 0, 0).contains("复核"));
+        assert!(next_step(&[], true, 0, 0, 0).contains("没有发现"));
+
+        let c = Comparison {
+            schema_version: 1,
+            run_id: Uuid::nil(),
+            comparable: true,
+            before_bytes: Some(10),
+            after_bytes: Some(5),
+            decrease_bytes: Some(5),
+            warnings: vec![],
+        };
+        assert_eq!(comparison_conclusion(&c), "目录内容减少");
+        assert!(comparison_step(&c).contains("可重建缓存"));
     }
 }
