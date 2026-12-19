@@ -82,16 +82,39 @@ unsafe fn copy_wide(ptr: *const u16) -> OsString {
     }
 }
 
-/// Queue a host event. Closing a controller from inside its own callback
-/// would re-enter WebView2. The controller releases this handler on Close.
+/// Own both the subscription and its view. Unsubscribe while the COM
+/// controller is still alive, including on F6 and the standby path.
+pub struct WatchedView {
+    web: wry::WebView,
+    token: i64,
+}
+
+impl std::ops::Deref for WatchedView {
+    type Target = wry::WebView;
+    fn deref(&self) -> &Self::Target {
+        &self.web
+    }
+}
+
+impl Drop for WatchedView {
+    fn drop(&mut self) {
+        use wry::WebViewExtWindows;
+        // SAFETY: same view, token and UI apartment as add_ProcessFailed.
+        let _ = unsafe { self.web.webview().remove_ProcessFailed(self.token) };
+    }
+}
+
+/// Queue a host event. Closing a controller inside its own callback would
+/// re-enter WebView2. A GPU process exit alone does not invalidate the page.
 pub fn watch_renderer(
-    web: &wry::WebView,
+    web: wry::WebView,
     proxy: tao::event_loop::EventLoopProxy<super::Notice>,
     session: Uuid,
-) -> windows::core::Result<()> {
+) -> windows::core::Result<WatchedView> {
     use webview2_com::{
         Microsoft::Web::WebView2::Win32::{
             COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED as BROWSER,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED as GPU,
             COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED as RENDERER,
         },
         ProcessFailedEventHandler,
@@ -106,12 +129,17 @@ pub fn watch_renderer(
         }
         if kind == BROWSER || kind == RENDERER {
             let _ = proxy.send_event(super::Notice::ViewFailed(session));
+        } else if kind == GPU {
+            let _ = proxy.send_event(super::Notice::GraphicsFailed(session));
         }
         Ok(())
     }));
     let mut token = 0;
     // SAFETY: the owned callback contains no borrowed state or WebView refs.
-    unsafe { web.webview().add_ProcessFailed(&report, &mut token) }
+    unsafe {
+        web.webview().add_ProcessFailed(&report, &mut token)?;
+    }
+    Ok(WatchedView { web, token })
 }
 
 pub fn idle(web: &wry::WebView, minimized: bool) {
@@ -119,13 +147,10 @@ pub fn idle(web: &wry::WebView, minimized: bool) {
         Microsoft::Web::WebView2::Win32::ICoreWebView2_3, TrySuspendCompletedHandler,
     };
     use windows::core::Interface;
-    use wry::{MemoryUsageLevel, WebViewExtWindows};
+    use wry::WebViewExtWindows;
+    // Suspend/Resume already manage the memory target. Setting a second
+    // target while suspended is ignored and can leave a stale low target.
     let _ = web.set_visible(!minimized);
-    let _ = web.set_memory_usage_level(if minimized {
-        MemoryUsageLevel::Low
-    } else {
-        MemoryUsageLevel::Normal
-    });
     if let Ok(view) = web.webview().cast::<ICoreWebView2_3>() {
         // SAFETY: the runtime owns the completion handler. No borrowed state
         // is captured. Host-side polling is gated even if suspension is denied.

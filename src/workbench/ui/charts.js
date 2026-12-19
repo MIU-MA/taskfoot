@@ -1,15 +1,23 @@
 'use strict';
-function spark(values,color,id){
+function paintSpark(graph,values,color,id){
   const v=values.filter(Number.isFinite);
   const fill=`var(--${color})`,n=v.length;
-  if(n<2)return `<svg viewBox="0 0 100 40"><path stroke="${fill}" opacity=".25" stroke-width="1.6" d="M0 31H97"/><circle cx="96" cy="31" r="3" fill="${fill}"/></svg>`;
+  if(n<2){
+    if(!graph.querySelector('circle'))graph.innerHTML=`<svg viewBox="0 0 100 40"><path stroke="${fill}" opacity=".25" stroke-width="1.6" d="M0 31H97"/><circle cx="96" cy="31" r="3" fill="${fill}"/></svg>`;
+    return;
+  }
   const low=Math.min(...v),span=Math.max(0.001,Math.max(...v)-low);
-  const points=v.map((y,i)=>`${2+94*i/(n-1)},${32-24*(y-low)/span}`).join(' ');
-  return `<svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">
+  const points=v.map((y,i)=>`${(2+94*i/(n-1)).toFixed(2)},${(32-24*(y-low)/span).toFixed(2)}`).join(' ');
+  if(!graph.querySelector('polyline'))graph.innerHTML=`<svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">
     <defs><linearGradient id="mini-${id}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${fill}" stop-opacity=".20"/><stop offset="1" stop-color="${fill}" stop-opacity="0"/></linearGradient></defs>
-    <polygon points="2,40 ${points} 96,40" fill="url(#mini-${id})"/>
-    <polyline points="${points}" fill="none" stroke="${fill}" stroke-width="1.8" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round"/>
+    <polygon fill="url(#mini-${id})"/>
+    <polyline fill="none" stroke="${fill}" stroke-width="1.8" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round"/>
   </svg>`;
+  const line=graph.querySelector('polyline');
+  if(line.getAttribute('points')!==points){
+    line.setAttribute('points',points);
+    graph.querySelector('polygon').setAttribute('points',`2,40 ${points} 96,40`);
+  }
 }
 
 // Bruls, Huizing and van Wijk. Lay strips on the short edge and stop

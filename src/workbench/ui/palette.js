@@ -3,6 +3,8 @@
 // A launcher, not a command parser. Entries close over a fixed action and
 // validated data already provided by the native backend. Never eval a query.
 const finder=$('#palette');
+// Keep the close callback outside the per-search scope.
+finder.onclose=()=>{if(!finder.open)finder.replaceChildren()};
 const shortcutLabel=boot.platform==='macos'?'⌘ K':'Ctrl K';
 $('#find-any').innerHTML=`${icon('search',16)}<span>快速查找</span><kbd>${shortcutLabel}</kbd>`;
 function matchCost(query,text){
@@ -169,7 +171,6 @@ actions.palette=()=>{
     if(row)choose(+row.dataset.option);
   };
   $('#find-close').onclick=()=>finder.close();
-  finder.onclose=()=>{if(!finder.open)finder.replaceChildren()};
   finder.showModal();
   input.focus();
   draw();

@@ -16,7 +16,7 @@ fn memory(process: HANDLE) -> io::Result<(usize, usize)> {
     Ok((m.PeakWorkingSetSize, m.PeakPagefileUsage))
 }
 
-fn observe(app: &App, handle: HANDLE, stress: bool) -> io::Result<()> {
+fn observe(app: &App, handle: HANDLE, end: usize) -> io::Result<()> {
     let begin = Instant::now();
     app.counters("读取运行中采样")?;
     let mut peaks = (0, 0);
@@ -41,7 +41,6 @@ fn observe(app: &App, handle: HANDLE, stress: bool) -> io::Result<()> {
         mib(peaks.1)
     );
     app.counters("自动切换至历史")?;
-    let end = if stress { 70 } else { 8 };
     for i in 1..=end {
         app.refresh()?;
         thread::sleep(Duration::from_millis(220));
@@ -49,17 +48,14 @@ fn observe(app: &App, handle: HANDLE, stress: bool) -> io::Result<()> {
             app.counters(&format!("历史刷新请求 {i} 次"))?;
         }
     }
-    let cpu = app.counters("静置前")?;
-    thread::sleep(Duration::from_secs(5));
-    let after = app.counters("静置后")?;
-    println!("静置 5 秒 CPU 增量 {:.2} ms", (after - cpu) as f64 / 10000.);
+    app.after_refreshes(end, Some("任务追踪"))?;
     app.close()
 }
 
-pub(super) fn run(gui: &Path, stress: bool) -> io::Result<()> {
+pub(super) fn run(gui: &Path, repeat: usize) -> io::Result<()> {
     fixture::run(gui, |root, project, _, wrapper| {
         App::start(gui, root, project, Page::History)
-            .and_then(|a| observe(&a, wrapper.as_raw_handle(), stress))
+            .and_then(|a| observe(&a, wrapper.as_raw_handle(), repeat))
     })
 }
 

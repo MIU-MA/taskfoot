@@ -10,7 +10,7 @@ function setTheme(name) {
 themePreference.addEventListener('change',()=>{if(ui.theme==='auto')setTheme('auto')});
 const names={live:'实时总览',disk:'磁盘空间',history:'任务账单',vault:'隔离与恢复'};
 $('nav').innerHTML=Object.entries(names).map(([id,name])=>`<button data-do="nav" data-id="${id}" aria-label="${name}" title="${name}">${icon(id,19)}<span>${name}</span></button>`).join('');
-$('#about').innerHTML=`${icon('info',15)}使用帮助<span>v${esc(boot.version)}</span>`;
+$('#about').innerHTML=`${icon('info',15)}${boot.softwareTest?'绘制测试':'使用帮助'}<span>v${esc(boot.version)}</span>`;
 $('#about').title='使用帮助';
 setTheme(boot.theme);
 if(boot.platform==='windows'){
@@ -19,8 +19,31 @@ if(boot.platform==='windows'){
   if(boot.tray)request('tray').then(showTray).catch(fail);
 }
 
+// Only the initial, unchanged overview has no user state to restore. A
+// round trip to another page can leave navigation, selections or drafts.
+function canReleaseOverview(){
+  return ui.page==='live'&&ui.epoch===1&&!boot.entry&&!ui.compact&&!trayState.on&&!ui.graphicsFailed&&
+    !ui.running.size&&!disk.job&&!disk.view&&!disk.basket.length&&
+    !!live.data&&!live.paused&&!live.exact&&!live.query&&!live.open.size&&
+    live.grouped==='tree'&&live.order==='bytes'&&!live.ascending&&live.filter==='all'&&
+    $('#live-search')?.value===''&&$('#group-mode')?.value==='tree'&&
+    $('#body').scrollTop===0&&document.getSelection()?.isCollapsed===true&&
+    !document.querySelector('dialog[open],#toast.visible')&&
+    [...pending.values()].every(p=>p.op==='sample');
+}
 window.taskfootEvent = msg=>{
   if(msg.event){
+    if(msg.event==='graphics_failed'){
+      // The runtime tries to recover. Never replay a request, navigate,
+      // replace a pending warning, or interrupt a confirmation dialog.
+      if(ui.graphicsFailed)return;
+      ui.graphicsFailed=true;
+      $('#about').title='图形进程曾意外退出，查看说明';
+      if(!ui.compact&&!ui.suspended&&!document.querySelector('dialog[open],#toast.visible')){
+        toast('图形进程意外退出。若持续闪屏，按 F6 返回轻量首页。',true);
+      }
+      return;
+    }
     if(msg.event==='compact'){
       compactMode(msg.value,msg.enabled);
       if(!msg.enabled)toast('托盘暂不可用，已回到工作台',true);
@@ -32,6 +55,11 @@ window.taskfootEvent = msg=>{
       ui.suspended=msg.value;
       if(ui.suspended){
         clearTimeout(trayState.timer);clearTimeout(historyPage.timer);clearTimeout(live.timer);
+        if(typeof msg.offer==='string'){
+          // One-way reply. Never keep a pending promise in a suspended view.
+          const data={token:msg.offer,empty:canReleaseOverview(),theme:ui.theme};
+          window.ipc.postMessage(JSON.stringify({op:'standby',id:0,data}));
+        }
       }else resumeView();
     }
     if(msg.event==='drop'&&!ui.compact&&!document.querySelector('dialog[open]')&&typeof msg.value==='string')openPage('disk',msg.value);
@@ -111,7 +139,9 @@ Object.assign(actions,{
   about(){
     modal('开始使用 TaskFoot',`
       <div class="form">
-        <p class="prose"><b>看内存</b>　总览只显示常见开发工具与浏览器。点开同名进程，查看单个进程的驻留内存与 CPU。一次上涨不能证明泄漏。</p>
+        ${boot.softwareTest?'<p class="notice">软件绘制测试版 · 已请求关闭本窗口的硬件加速。运行时可能忽略此请求，CPU 用量和流畅度也可能变化。</p>':''}
+        ${ui.graphicsFailed?'<p class="notice">本窗口的图形进程曾意外退出。最小化时将保留页面，避免反复加载。任务不会重跑。若画面仍闪烁，请关闭帮助后按 F6 返回轻量首页。</p>':''}
+        <p class="prose"><b>看内存</b>　总览只显示常见开发工具与浏览器。点开同名进程，查看单个进程的驻留内存与 CPU。一次上涨不能证明泄漏。${boot.platform==='windows'?'初始总览最小化一分钟后可释放视图，重新打开时从头采样。':''}</p>
         <p class="prose"><b>找大文件</b>　把文件夹拖进窗口，或从磁盘空间选择起点。点击文件夹色块进入目录，用放大镜定位原件。</p>
         <p class="prose"><b>追踪一次任务</b>　点击启动追踪，选择工作目录并输入程序。查看账单时，专用临时目录与工作区分开计量。</p>
         <p class="prose"><b>保留恢复机会</b>　${boot.platform==='windows'?'通过检查的任务缓存可以先隔离，再原地恢复。':'此平台不支持 Windows 缓存隔离。'}${boot.platform==='windows'?'受保护项可以点锁查看理由。移入回收站后，请在系统中还原。':'磁盘空间页仅供查看。'}</p>

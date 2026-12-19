@@ -13,13 +13,15 @@ mod portable;
 mod preview;
 mod service;
 #[cfg(windows)]
+mod standby;
+#[cfg(windows)]
 mod tray;
 #[cfg(windows)]
 mod wakeup;
 #[cfg(unix)]
 use portable as platform;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{borrow::Cow, ffi::OsString, path::PathBuf, sync::mpsc, thread};
 use tao::{
@@ -113,6 +115,10 @@ fn startup(args: &[OsString]) -> Option<Value> {
         _ => ("auto", args),
     };
     let mut state = json!({"theme":theme,"page":"live","version":VERSION,"platform":std::env::consts::OS,"cwd":std::env::current_dir().ok()});
+    #[cfg(all(windows, feature = "software-render-test"))]
+    {
+        state["softwareTest"] = json!(true);
+    }
     match args {
         [] => state["lite"] = json!(cfg!(windows)),
         [flag] if flag == "--full" => {}
@@ -159,6 +165,8 @@ enum Notice {
     Wake,
     #[cfg(windows)]
     ViewFailed(uuid::Uuid),
+    #[cfg(windows)]
+    GraphicsFailed(uuid::Uuid),
     #[cfg(all(windows, feature = "workbench-check"))]
     TrayProbe(u32),
     #[cfg(all(windows, feature = "workbench-check"))]
@@ -168,24 +176,28 @@ enum Notice {
     #[cfg(windows)]
     Home(Box<home::Mail>),
     Invoke(uuid::Uuid, Call),
-    Return(uuid::Uuid, u32, ResultData),
+    Return(uuid::Uuid, String),
     Drop(uuid::Uuid, PathBuf),
     Finished(uuid::Uuid, Option<i32>),
 }
 
 fn post(web: &WebView, payload: Value) {
+    deliver(web, &payload.to_string());
+}
+
+fn deliver(web: &WebView, payload: &str) {
     #[cfg(windows)]
     {
         use windows::core::HSTRING;
         use wry::WebViewExtWindows;
         // SAFETY: webview and HSTRING remain valid for this synchronous COM call
         // on the UI apartment. Data is posted as JSON, not compiled as JavaScript.
-        let body = HSTRING::from(payload.to_string());
+        let body = HSTRING::from(payload);
         let _ = unsafe { web.webview().PostWebMessageAsJson(&body) };
     }
     #[cfg(not(windows))]
     {
-        let literal = serde_json::to_string(&payload.to_string()).expect("serialize string");
+        let literal = serde_json::to_string(payload).expect("serialize string");
         let _ = web.evaluate_script(&format!("window.taskfootEvent?.(JSON.parse({literal}))"));
     }
 }
@@ -193,14 +205,22 @@ fn post(web: &WebView, payload: Value) {
 #[cfg(test)]
 mod tests;
 
+// Serialize a typed reading or an existing report once, on its sending
+// thread. The window queue only holds the final JSON, not a cloned tree.
+fn reply<T: Serialize>(id: u32, data: Result<T, String>) -> String {
+    #[derive(Serialize)]
+    struct Success<T> {
+        id: u32,
+        value: T,
+    }
+    data.and_then(|value| {
+        serde_json::to_string(&Success { id, value }).map_err(|_| "无法整理本次读数".to_owned())
+    })
+    .unwrap_or_else(|error| json!({"id":id,"error":error}).to_string())
+}
+
 fn respond(web: &WebView, id: u32, data: ResultData) {
-    post(
-        web,
-        match data {
-            Ok(v) => json!({"id":id,"value":v}),
-            Err(e) => json!({"id":id,"error":e}),
-        },
-    );
+    deliver(web, &reply(id, data));
 }
 enum Sample {
     Reset,
@@ -218,11 +238,11 @@ fn live_worker(proxy: EventLoopProxy<Notice>, session: uuid::Uuid) -> mpsc::Sync
                     m.reset();
                     continue;
                 }
-                Sample::Peek(id) => (id, monitor::Monitor::default().read(2048)),
-                Sample::Live(id, count) => (id, m.read(count)),
+                Sample::Peek(id) => (id, monitor::Monitor::default().sample(2048)),
+                Sample::Live(id, count) => (id, m.sample(count)),
             };
             if proxy
-                .send_event(Notice::Return(session, id, result))
+                .send_event(Notice::Return(session, reply(id, result)))
                 .is_err()
             {
                 break;
@@ -284,6 +304,9 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
     {
         let mut state = state;
         loop {
+            if state["standby"] == true && !standby::wait_for_restore(&mut events, &window) {
+                return Ok(());
+            }
             if state["lite"] == true {
                 match home::run(&mut events, &window, &state) {
                     Ok(Some(next)) => state = next,
@@ -352,8 +375,8 @@ fn workspace(
     let ipc = events.create_proxy();
     let dropper = events.create_proxy();
     let tx = live_worker(events.create_proxy(), session);
-    let actions = service::Lane::start(events.create_proxy(), session);
-    let books = service::Lane::start(events.create_proxy(), session);
+    let actions = service::Lane::new(events.create_proxy(), session);
+    let books = service::Lane::new(events.create_proxy(), session);
     let init = format!(
         "Object.defineProperty(window,'boot',{{value:JSON.parse({})}});",
         serde_json::to_string(&state.to_string())?
@@ -393,11 +416,15 @@ fn workspace(
     #[cfg(windows)]
     let builder = {
         use wry::WebViewBuilderExtWindows;
+        // Diagnostic builds only. Pass arguments to this WebView, never
+        // through the environment inherited by tracked tasks.
+        #[cfg(feature = "software-render-test")]
+        let args = "--disable-background-networking --disable-sync --no-first-run --disable-gpu";
+        #[cfg(not(feature = "software-render-test"))]
+        let args = "--disable-background-networking --disable-sync --no-first-run";
         builder
             .with_browser_accelerator_keys(false)
-            .with_additional_browser_args(
-                "--disable-background-networking --disable-sync --no-first-run",
-            )
+            .with_additional_browser_args(args)
     };
     #[cfg(windows)]
     // Own the child window so dropping this view also destroys its HWND.
@@ -405,6 +432,10 @@ fn workspace(
     let web = builder
         .with_bounds(web_bounds(window))
         .build_as_child(window)?;
+    #[cfg(all(windows, feature = "workbench-check"))]
+    if testing && state["suite"] == "tray" {
+        preview::offscreen_scale(&web, window.scale_factor())?;
+    }
     #[cfg(target_os = "macos")]
     let web = builder.build(&window)?;
     #[cfg(target_os = "linux")]
@@ -418,7 +449,9 @@ fn workspace(
     #[cfg(windows)]
     let display = events.create_proxy();
     #[cfg(windows)]
-    platform::watch_renderer(&web, display.clone(), session)?;
+    let web = platform::watch_renderer(web, display.clone(), session)?;
+    #[cfg(windows)]
+    let mut graphics_pending = false;
     #[cfg(windows)]
     let mut tray = tray::Tray::new(
         events.create_proxy(),
@@ -446,6 +479,8 @@ fn workspace(
     let mut opening = Some(std::time::Instant::now());
     #[cfg(windows)]
     let timer = wakeup::Wakeup::new(window, events.create_proxy())?;
+    #[cfg(windows)]
+    let mut gate = standby::Gate::default();
     let mut suspended = false;
     let mut live = state["page"] == "live";
     #[cfg(windows)]
@@ -475,6 +510,45 @@ fn workspace(
                 *switch = Some(home_after_error(&state));
                 *flow = ControlFlow::Exit;
                 return;
+            }
+        }
+        #[cfg(windows)]
+        if suspended {
+            let conflicting = match &event {
+                Event::UserEvent(Notice::Invoke(key, call)) => {
+                    *key == session && !matches!(call.op.as_str(), "standby" | "sample")
+                }
+                Event::UserEvent(Notice::Drop(key, _) | Notice::GraphicsFailed(key)) => {
+                    *key == session
+                }
+                Event::UserEvent(Notice::Finished(..) | Notice::Tray(_)) => true,
+                _ => false,
+            };
+            if conflicting {
+                let waiting = gate.asked();
+                gate.clear(&timer);
+                if waiting {
+                    platform::idle(&web, true);
+                }
+            }
+            if matches!(&event, Event::UserEvent(Notice::Wake)) {
+                match gate.poll(std::time::Instant::now()) {
+                    standby::Decision::Release(theme)
+                        if window.is_minimized()
+                            && !tray.enabled()
+                            && live
+                            && !actions.busy()
+                            && !books.busy() =>
+                    {
+                        *switch = Some(standby::fresh(theme));
+                        tray.detach();
+                        *flow = ControlFlow::Exit;
+                        return;
+                    }
+                    standby::Decision::Suspend => platform::idle(&web, true),
+                    standby::Decision::Wait if !gate.schedule(&timer) => platform::idle(&web, true),
+                    _ => {}
+                }
             }
         }
         let visibility = matches!(
@@ -524,11 +598,37 @@ fn workspace(
                 suspended = asleep;
                 if asleep {
                     let _ = tx.try_send(Sample::Reset);
-                    post(&web, json!({"event":"suspend","value":true}));
-                }
-                #[cfg(windows)]
-                platform::idle(&web, asleep);
-                if !asleep {
+                    #[cfg(windows)]
+                    let offer = if window.is_minimized()
+                        && !tray.enabled()
+                        && live
+                        && opening.is_none()
+                        && !actions.busy()
+                        && !books.busy()
+                        && standby::Gate::can_ask(&state)
+                    {
+                        gate.offer(std::time::Instant::now())
+                            .filter(|_| gate.schedule(&timer))
+                    } else {
+                        None
+                    };
+                    #[cfg(not(windows))]
+                    let offer = None::<uuid::Uuid>;
+                    post(&web, json!({"event":"suspend","value":true,"offer":offer}));
+                    #[cfg(windows)]
+                    if offer.is_some() {
+                        // Let the visible document answer once before suspending
+                        // scripts. A missing answer can never unload the view.
+                        let _ = web.set_visible(false);
+                    } else {
+                        platform::idle(&web, true);
+                    }
+                } else {
+                    #[cfg(windows)]
+                    {
+                        gate.clear(&timer);
+                        platform::idle(&web, false);
+                    }
                     post(&web, json!({"event":"suspend","value":false}));
                 }
             }
@@ -607,6 +707,20 @@ fn workspace(
                 respond(&web, id, Ok(json!(ready)));
             }
             #[cfg(windows)]
+            Event::UserEvent(Notice::GraphicsFailed(key)) if key == session => {
+                // A new controller can hit the same fault on each restore.
+                // If minimized, the pending offer was cancelled above. Keep
+                // the opening timeout intact while the page is loading.
+                if !gate.retain_after_fault() {
+                    return;
+                }
+                if opening.is_some() {
+                    graphics_pending = true;
+                } else {
+                    post(&web, json!({"event":"graphics_failed"}));
+                }
+            }
+            #[cfg(windows)]
             Event::UserEvent(Notice::ViewFailed(key)) if key == session => {
                 // Do not retry any operation, especially a launch or a move.
                 // Already-started tasks record results outside the renderer.
@@ -626,16 +740,39 @@ fn workspace(
             Event::UserEvent(Notice::Drop(key, path)) if key == session => {
                 post(&web, json!({"event":"drop","value":path}))
             }
-            Event::UserEvent(Notice::Return(key, id, result)) if key == session => {
-                respond(&web, id, result)
+            Event::UserEvent(Notice::Return(key, result)) if key == session => {
+                deliver(&web, &result)
             }
             Event::UserEvent(Notice::Invoke(key, req)) if key == session => {
                 let Call { id, op, data } = req;
                 let result = match op.as_str() {
+                    #[cfg(windows)]
+                    "standby" if id == 0 => {
+                        if suspended && gate.answer(&data, std::time::Instant::now()) {
+                            timer.schedule(None);
+                            gate.schedule(&timer);
+                            platform::idle(&web, true);
+                        }
+                        return;
+                    }
+                    #[cfg(all(windows, feature = "workbench-check"))]
+                    "test_graphics_fault" if testing && state["suite"] == "live" => {
+                        let _ = display.send_event(Notice::GraphicsFailed(session));
+                        Ok(Value::Null)
+                    }
                     #[cfg(all(windows, feature = "workbench-check"))]
                     "test_stage" if testing => {
                         last_stage = data;
                         return;
+                    }
+                    #[cfg(all(windows, feature = "workbench-check"))]
+                    "memory_probe" if testing && state["suite"] == "memory" => {
+                        if preview::memory_probe(&web, id, &data, inspector.clone(), session)
+                            .is_ok()
+                        {
+                            return;
+                        }
+                        Err("无法读取测试计数器".into())
                     }
                     #[cfg(all(windows, feature = "workbench-check"))]
                     "capture" if testing => {
@@ -658,6 +795,11 @@ fn workspace(
                             late_lock = preview::late_lock();
                         }
                         Ok(Value::Bool(late_lock.is_some()))
+                    }
+                    #[cfg(all(windows, feature = "workbench-check"))]
+                    "test_frame" if testing && state["suite"] == "tray" => {
+                        let size = window.inner_size();
+                        Ok(json!([size.width, size.height, window.scale_factor()]))
                     }
                     #[cfg(all(windows, feature = "workbench-check"))]
                     "resize" if testing => {
@@ -713,6 +855,9 @@ fn workspace(
                         {
                             opening = None;
                             timer.schedule(None);
+                            if std::mem::take(&mut graphics_pending) {
+                                post(&web, json!({"event":"graphics_failed"}));
+                            }
                         }
                         let name = data.as_str().unwrap_or_default();
                         title(window, name);

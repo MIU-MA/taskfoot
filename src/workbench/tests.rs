@@ -1,4 +1,42 @@
 use super::*;
+
+#[test]
+fn replies_keep_json_types_and_escape_labels() {
+    let read = |s: String| serde_json::from_str::<Value>(&s).unwrap();
+    let ok = |data| read(reply::<Value>(42, Ok(data)));
+    for v in [
+        Value::Null,
+        json!({"label":"<tag>\n\"中文\"","rows":[null, 47]}),
+        json!(false),
+    ] {
+        assert_eq!(ok(v.clone()), json!({"id":42,"value":v}));
+    }
+    assert_eq!(
+        read(reply::<Value>(19, Err("区间缺失".to_string()))),
+        json!({"id":19,"error":"区间缺失"})
+    );
+    let data = monitor::Snapshot {
+        rows: vec![monitor::Reading {
+            name: "demo.exe".into(),
+            group: "tools",
+            pid: 12,
+            parent: None,
+            started: 8000,
+            bytes: 16,
+            cpu: None,
+            delta: Some(-3),
+        }],
+        count: 1,
+        sum: 16,
+        skipped: 0,
+        total: 2048,
+        used: 1024,
+        cpu: Some(1.25),
+        cores: 4,
+    };
+    let expected = json!({"id":12,"value":data});
+    assert_eq!(read(reply(12, Ok(data))), expected);
+}
 #[test]
 fn switches_resolve_to_the_expected_page_only() {
     let parse = |args: &[&str]| startup(&args.iter().map(OsString::from).collect::<Vec<_>>());

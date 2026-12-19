@@ -178,7 +178,46 @@ impl Profile {
             cache_new: !root.join("Microsoft").try_exists()?,
         })
     }
+    // Only look for file names in this experiment's fresh WebView profile.
+    // A recovered helper failure must not look like a clean stress run. Do
+    // not open a dump or look outside the registered browser directory.
+    pub fn check_reports(&self) -> io::Result<()> {
+        let invalid = || io::Error::other("测试 WebView 目录发生变化，保留原样");
+        let browser = self.path.join("EBWebView");
+        let _browser =
+            taskfoot::disk::selection::directory(&browser, self.browser).map_err(|_| invalid())?;
+        let mut parent = browser;
+        let mut pins = Vec::new();
+        for name in ["Crashpad", "reports"] {
+            parent.push(name);
+            match fs::symlink_metadata(&parent) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(e),
+                Ok(_) => {}
+            }
+            let id = directory_id(&parent)?;
+            pins.push(taskfoot::disk::selection::directory(&parent, id).map_err(|_| invalid())?);
+        }
+        let mut count = 0;
+        for item in fs::read_dir(&parent)? {
+            if item?
+                .path()
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("dmp"))
+            {
+                count += 1;
+            }
+        }
+        if count > 0 {
+            return Err(io::Error::other(format!(
+                "发现 {count} 份 WebView2 异常记录，本轮失败。保留本轮测试目录，请勿分享转储文件"
+            )));
+        }
+        Ok(())
+    }
+
     pub fn finish(self) -> io::Result<()> {
+        self.check_reports()?;
         let parent = self.path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         let error = || io::Error::other("测试 WebView 目录发生变化，保留原样");
         let temp = self.path.join(TEMP);

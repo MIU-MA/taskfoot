@@ -58,6 +58,12 @@
       live.data={rows,cores:16,count:rows.length,total:32*1073741824,sum:rows.reduce((s,r)=>s+r.bytes,0),used:19.85*1073741824,cpu:32.4};
       live.samples=Array.from({length:25},(_,i)=>({cpu:18+(i*7%8)+(i%5===2?15:0),used:16+i*.13+Math.sin(i*1.3)*.58+Math.cos(i/2),sum:3+i*.12+Math.cos(i/2)+Math.sin(i*2)*.8}));
       liveSummary(live.data);liveRows();
+      if(boot.suite==='memory'){
+        await measureMemory(wait,rows,pause,result);
+        await measureNavigation(wait);
+        end();
+        return;
+      }
       setTheme('dark');await shot('overview');
       setTheme('light');await shot('light');
       live.grouped='tree';liveRows();
@@ -213,6 +219,8 @@
         await actions.refreshHistory();
         await wait(()=>historyPage.list[0]?.run_id===id&&historyPage.details?.row.run_id===id,'explicit receipt survives an index miss');
         actions.historyMode('activity');
+        if(historyPage.observer||historyPage.details||historyPage.report||historyPage.list.length)throw new Error('chart retained on page change');
+        result.checks.push('release chart observer, details and rows on departure');
         await wait(()=>$('#day-list .act-row[data-id] .strip')&&historyPage.report.series?.[id]?.length>0,'daily chart with real series');
         const real=historyPage.report;
         const last=real.series[id].at(-1);
@@ -289,6 +297,8 @@
         if(!disk.hidden)actions.hidePath();
         actions.chooseDisk();
         await wait(()=>$('.dropzone'),'disk home');
+        if(disk.observer||historyPage.details||historyPage.observer)throw new Error('detached disk or chart observer');
+        result.checks.push('release detached map and chart observers');
       }
       if(boot.suite==='vault'){
         actions.launch();
@@ -473,6 +483,12 @@
         await actions.toggleTray();
         await wait(()=>trayState.on,'hidden test icon registered');
         const fullWidth=innerWidth;
+        const frame=async()=>({
+          viewport:[innerWidth,innerHeight,devicePixelRatio],
+          compact:ui.compact,suspended:ui.suspended,hidden:document.hidden,
+          parent:await request('test_frame')
+        });
+        result.tray={original:await frame()};
         if(!await request('test_park'))throw new Error('not paused in notification area');
         await wait(()=>ui.compact&&!ui.suspended&&innerWidth<450&&trayState.readings>0,'notification callback opens one compact window');
         if($$('.mini-process').length>3)throw new Error('tray row budget');
@@ -484,8 +500,21 @@
         if($$('.mini-process').length!==3)throw new Error('missing synthetic readings');
         if($('#mini').scrollHeight>$('#mini').clientHeight+1)throw new Error('mini clipped');
         await shot('compact');
+        result.tray.small=await frame();
         await actions.expandTray();
-        await wait(()=>!ui.compact&&!ui.suspended&&innerWidth===fullWidth,'restore size after compact');
+        // A transient first resize can still use the previous monitor's
+        // rasterization scale. Verify the settled layout after the callback.
+        await pause(450);
+        try{
+          await wait(()=>!ui.compact&&!ui.suspended&&innerWidth===fullWidth&&
+            innerHeight===result.tray.original.viewport[1]&&
+            devicePixelRatio===result.tray.original.viewport[2],'restore size after compact');
+        }finally{
+          result.tray.restored=await frame();
+        }
+        if(result.tray.original.parent.some((v,i)=>result.tray.restored.parent[i]!==v)){
+          throw new Error('native window size after compact');
+        }
         await actions.toggleTray();
         if(await request('tray'))throw new Error('still registered');
         result.checks.push('unregister this window only');
@@ -512,8 +541,252 @@
       }
       if(boot.suite==='live') {
         await request('resize');await shot('small');
+        const epoch=ui.epoch, active=ui.running.size;
+        actions.launch();
+        const draft=$('#launch-form').elements.label;
+        draft.value='preserve draft';
+        await request('test_graphics_fault');
+        await wait(()=>ui.graphicsFailed,'graphics event delivered');
+        await request('test_graphics_fault');
+        if(!dialog.open||draft.value!=='preserve draft'||ui.epoch!==epoch||ui.running.size!==active)
+          throw new Error('graphics event changed an action or a draft');
+        actions.close();
+        await pause(40);
+        actions.about();
+        if(!dialog.textContent.includes('图形进程曾意外退出')||!dialog.textContent.includes('最小化时将保留页面')||
+            dialog.textContent.includes('软件绘制测试版')!==!!boot.softwareTest)throw new Error('graphics help');
+        actions.close();
+        result.checks.push('graphics recovery preserves work and identifies the test build');
       }
     }catch(e){result.errors.push(String(e)+' '+String(e.stack||'').slice(0,350))}
     end();
   });
+
+  // Exercise the actual rendering path without waiting two seconds per
+  // synthetic reading. GC is only used to compare retained objects here.
+  async function counters(){
+    await pause(60);
+    await request('memory_probe','gc');
+    const heap=await request('memory_probe','heap');
+    const dom=await request('memory_probe','nodes');
+    if(!Number.isFinite(heap.usedSize)||!Number.isFinite(dom.nodes))throw new Error('missing renderer counters');
+    return {...heap,...dom,elements:document.getElementsByTagName('*').length,
+      points:[...live.paths.values()].reduce((s,v)=>s+v.points.length,0),streams:live.paths.size};
+  }
+  async function measureNavigation(wait){
+    // Only the embedded sample and the test runner's private scratch folder.
+    await wait(()=>$('.steps')&&pending.size===0,'settled on empty test vault');
+    const start=performance.now();
+    openPage('disk',boot.cwd+'\\scratch');
+    await wait(()=>disk.view?.rows?.length&&disk.observer&&!disk.job,'open synthetic disk view');
+    result.memory.firstDiskMs=Math.round(performance.now()-start);
+    actions.launch();
+    await actions.fillExample();
+    if($('#example-plan').hidden||!$('#launch-form').elements.command.value.endsWith('taskfoot-gui.exe" --memory-example'))throw new Error('expected built-in example');
+    $('#launch-form').requestSubmit();
+    await wait(()=>ui.page==='history'&&historyPage.run,'start synthetic bill for navigation');
+    const run=historyPage.run;
+    await wait(()=>!ui.running.has(run)&&historyPage.details?.resources?.trace?.provisional===false&&$('#plot .series'),'completed chart fixture');
+    const until=async(test,label)=>{
+      const end=performance.now()+3000;
+      while(!test()){
+        if(performance.now()>end||result.errors.length)throw new Error(label);
+        await pause(10);
+      }
+    };
+    const pass=async()=>{
+      openPage('disk');
+      if(!disk.observer||historyPage.observer||historyPage.details||historyPage.list.length||historyPage.report)throw new Error('retained receipt on disk page');
+      actions.palette();
+      if(!finder.open)throw new Error('missing palette');
+      finder.close();
+      await until(()=>finder.childElementCount===0,'retained palette results');
+      live.paused=true;
+      openPage('live');
+      if(disk.observer||canReleaseOverview())throw new Error('retained disk map or ignored navigation');
+      const started=performance.now();
+      openPage('history',{run});
+      await until(()=>historyPage.observer&&$('#plot .series'),'receipt failed to repaint');
+      const elapsed=performance.now()-started;
+      actions.billMemory('working');actions.billMemory('private');
+      openPage('vault');
+      await until(()=>$('.steps')&&!pending.size,'pending work after navigation');
+      if(historyPage.observer||historyPage.details||historyPage.list.length||live.data||disk.observer)throw new Error('retained offscreen data');
+      return elapsed;
+    };
+    for(let i=0;i<3;i++)await pass();
+    const samples=[await counters()],timings=[];
+    for(let batch=0;batch<3;batch++){
+      stage('navigation batch '+batch);
+      for(let i=0;i<10;i++)timings.push(await pass());
+      samples.push(await counters());
+    }
+    timings.sort((a,b)=>a-b);
+    result.memory.navigation={cycles:timings.length,samples,billMedianMs:Math.round(timings[15])};
+    const first=samples[0];
+    if(samples.some(s=>s.nodes>first.nodes+128||s.documents!==first.documents||
+       s.jsEventListeners>first.jsEventListeners+4||s.usedSize>first.usedSize+2*1048576))throw new Error('retained views after repeated navigation');
+    result.checks.push('30 navigation cycles release charts, palettes and observers');
+  }
+  async function measureMemory(wait,source,pause,result){
+    live.grouped='tree';liveToolbar();
+    if(!canReleaseOverview())throw new Error('fresh overview cannot park');
+    const blocks=(target,key,value)=>{
+      const old=target[key];
+      target[key]=value;
+      try{if(canReleaseOverview())throw new Error('discarded '+key)}
+      finally{target[key]=old}
+    };
+    blocks(ui,'epoch',3);
+    blocks(ui,'graphicsFailed',true);
+    result.checks.push('a recovered graphics fault prevents automatic view recreation');
+    blocks(ui,'running',new Set(['synthetic']));
+    blocks(trayState,'on',true);
+    blocks(disk,'job',1);
+    blocks(disk,'basket',[{}]);
+    blocks(live,'paused',true);
+    blocks(live,'open',new Set(['synthetic']));
+    blocks(live,'filter','web');
+    blocks(live,'order','cpu');
+    blocks(live,'ascending',true);
+    blocks(live,'query','node');
+    blocks($('#live-search'),'value','draft');
+    pending.set(-1,{op:'sample'});
+    if(!canReleaseOverview())throw new Error('read-only sample prevented standby');
+    pending.set(-1,{op:'launch'});
+    if(canReleaseOverview())throw new Error('launch in flight');
+    pending.delete(-1);
+    actions.launch();
+    $('#launch-form input[name=command]').value='draft';
+    if(canReleaseOverview())throw new Error('dropped command draft');
+    dialog.close();
+    await pause(40);
+    result.checks.push('standby excludes user edits, dialogs, tray, navigation and active tasks');
+    live.paused=true;
+    clearTimeout(live.timer);
+    live.grouped='flat';
+    liveToolbar();
+    live.paths.clear();live.open.clear();
+    const rows=Array.from({length:96},(_,i)=>({
+      name:source[i%source.length].name,group:source[i%source.length].group,
+      started:55000000+i,pid:90000+i,cpu:0,bytes:0,delta:null
+    }));
+    const data={...live.data,count:rows.length,rows};
+    live.data=data;
+    let offset=0;
+    const advance=()=>{
+      const n=++offset;
+      for(let i=0;i<rows.length;i++){
+        const r=rows[i],bytes=(146-i)*1048576+((n+i)%8)*65536;
+        r.delta=bytes-r.bytes;r.bytes=bytes;r.cpu=(i+n)%5/10;
+      }
+      trackWaves(data,n*2000);
+      data.sum=rows.reduce((s,r)=>s+r.bytes,0);data.cpu=18+n%8;
+      live.samples.push({cpu:data.cpu,used:data.used,sum:data.sum});
+      if(live.samples.length>32)live.samples.shift();
+      liveSummary(data);
+      liveRows();
+    };
+    stage('renderer warmup');
+    for(let i=0;i<36;i++)advance();
+    const samples=[await counters()];
+    let changed=0;
+    const mutations=new MutationObserver(list=>{
+      for(const m of list)if(m.target.id==='live-list')changed+=m.addedNodes.length+m.removedNodes.length;
+    });
+    mutations.observe($('#live-list'),{childList:true});
+    const duration=[];
+    for(let batch=0;batch<3;batch++){
+      stage('render batch '+batch);
+      for(let i=0;i<100;i++){
+        const t=performance.now();
+        advance();
+        duration.push(performance.now()-t);
+        if(i%8===7)await pause(6);
+      }
+      samples.push(await counters());
+    }
+    mutations.disconnect();
+    duration.sort((a,b)=>a-b);
+    result.memory={samples,changed,ticks:duration.length,rows:rows.length,
+      medianMs:duration[150],p95Ms:duration[284]};
+    await wait(()=>samples.every(s=>s.streams<=rows.length*3&&s.points<=s.streams*32),'bounded live series');
+    await wait(()=>samples.at(-1).documents<=samples[0].documents+1&&
+      samples.at(-1).nodes<=samples[0].nodes+128,'no accumulating detached process lists');
+    await wait(()=>samples.at(-1).usedSize<=samples[0].usedSize+2*1048576,'retained heap within 2 MiB of warmup');
+    await wait(()=>pending.size===0,'no pending IPC after stress');
+    if(changed!==0)throw new Error('stable process rows recreated');
+    result.checks.push('stable process list reuses visible rows');
+    // Exercise the full native cap without launching 2048 real processes.
+    rows.length=0;
+    for(let i=0;i<2048;i++)rows.push({
+      name:'node.exe',group:'node',pid:5000+i,started:100000+i,cpu:0,delta:0,bytes:(4096-i)*1000
+    });
+    data.count=rows.length;
+    const render=()=>{
+      trackWaves(data,++offset*2000);
+      liveRows();
+    };
+    render();
+    const area=$('#body'),list=$('#live-list');
+    const firstPid=()=>$('.proc.line small')?.textContent;
+    await wait(()=>firstPid()==='5000'&&$$('.proc.line').length<96,'2048 rows use bounded DOM');
+    // Fill every retained series. A single frame underestimates the cost of
+    // 60 seconds of history when most processes have no visible DOM nodes.
+    for(let i=0;i<40;i++){
+      for(const r of rows)r.bytes+=1024;
+      render();
+      if(i%5===4)await pause(6);
+    }
+    result.memory.dense=await counters();
+    if(result.memory.dense.points!==result.memory.dense.streams*30)throw new Error('incomplete 60-second histories');
+    result.checks.push('2048 processes retain one rolling minute');
+    area.scrollTop=area.scrollHeight;
+    await wait(()=>$$('.proc.line small').at(-1)?.textContent==='7047','scroll to last process');
+    await request('resize');await pause(160);
+    area.scrollTop=area.scrollHeight;
+    await wait(()=>$$('.proc.line small').at(-1)?.textContent==='7047','last process after compact resize');
+    actions.order('bytes');
+    area.scrollTop=0;
+    await wait(()=>firstPid()==='7047','reverse ordering after virtualization');
+    live.query='6391';liveRows();
+    await wait(()=>firstPid()==='6391'&&$$('.proc.line').length===1,'search outside viewport');
+    const hit=rows[1391],prior=hit.selfKey;
+    hit.started++;
+    render();
+    if(live.paths.has(prior)||live.paths.get(hit.selfKey)?.points.length!==1)throw new Error('PID reused an old wave');
+    hit.started=0;
+    render();render();
+    if(live.paths.get(hit.selfKey)?.points.length!==1)throw new Error('unknown identity accumulated growth');
+    result.checks.push('new and unknown process identities reset trends');
+    live.query='';live.grouped='app';
+    liveRows();
+    const parent=$('.proc.expandable');
+    parent.focus();
+    parent.click();
+    await wait(()=>document.activeElement===parent&&parent.getAttribute('aria-expanded')==='true'&&$('.proc.sub'),'keyboard focus and expanded children');
+    area.scrollTop=area.scrollHeight;
+    await wait(()=>$$('.proc.sub').at(-1)?.textContent.includes('PID 5000'),'scroll through 2048 sub-rows');
+    if(list.pool.size>=96)throw new Error('virtual row cache exceeds viewport');
+    const tiny=rows.slice(0,2),[a,b]=tiny;
+    live.paths.clear();live.times=[];
+    for(const t of [0,2000,4500,7000,9000,12000,16000,20000,25000,30000,35000,40000,45000,50000,55000,59000,61100]){
+      a.bytes=t*1024;
+      trackWaves({rows:t<55000?[a]:tiny},t);
+    }
+    const pointsFor=k=>live.paths.get(k)?.points;
+    if(live.times[0]!==2000||pointsFor(a.selfKey)[0]!==2048000||pointsFor(b.selfKey).length!==3||
+       pointsFor('node').length!==3)throw new Error('misaligned wave after late join');
+    const cell=document.createElement('span');
+    paintWave(cell,b.selfKey);
+    if(!cell.title.startsWith('6 秒内')||!cell.querySelector('polyline').getAttribute('points').startsWith('88.24,'))throw new Error('late wave uses earlier timestamps');
+    trackWaves({rows:[b,a]},63000);
+    if(pointsFor('node').length!==4)throw new Error('order changed series identity');
+    trackWaves({rows:[a]},69600);
+    if(live.times.length!==1||pointsFor('node').length!==1||live.samples.length)throw new Error('stale trend after suspend');
+    result.checks.push('shared clock respects late arrivals, reordered members, 60-second expiry and gaps');
+    openPage('vault');
+    if(list.pool||list.view||live.paths.size||live.times.length||live.data||live.samples.length)throw new Error('retained live page state');
+    result.checks.push('discard live page after navigation');
+  }
 })();

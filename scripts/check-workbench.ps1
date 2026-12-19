@@ -2,7 +2,7 @@
 # All input is synthetic. Screenshots and receipts remain under target for inspection.
 [CmdletBinding()]
 param(
-    [ValidateSet('all','home','starter','live','disk','history','vault','cart','perf','tray','worktrees')]
+    [ValidateSet('all','home','starter','live','disk','history','vault','cart','perf','tray','worktrees','memory')]
     [string]$Suite = 'all',
     [switch]$Release,
     [switch]$KeepSamples
@@ -92,11 +92,33 @@ function New-TaskFootGitFixture([string]$Dir) {
     $repo = New-TaskFootTestDirectory $Dir 'repo'
     $run = {
         param([string]$At, [string[]]$GitArgs)
-        $p = Start-Process -FilePath $git -ArgumentList $GitArgs -WorkingDirectory $At -NoNewWindow -Wait -PassThru
-        if ($p.ExitCode -ne 0) { throw "git failed: $($GitArgs -join ' ')" }
+        # The only arguments are fixed Git tokens and paths relative to
+        # the synthetic repo. An inherited GIT_DIR must never redirect it.
+        if ($GitArgs -match '[^a-zA-Z0-9./_-]') { throw 'Unexpected fixture argument' }
+        $info = [Diagnostics.ProcessStartInfo]::new()
+        $info.FileName = $git
+        $info.Arguments = $GitArgs -join ' '
+        $info.WorkingDirectory = $At
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $info.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+        foreach ($name in @($info.EnvironmentVariables.Keys)) {
+            if ($name -like 'GIT_*') { $info.EnvironmentVariables.Remove($name) }
+        }
+        $info.EnvironmentVariables['GIT_CONFIG_NOSYSTEM'] = '1'
+        $info.EnvironmentVariables['GIT_CONFIG_GLOBAL'] = 'NUL'
+        $info.EnvironmentVariables['GIT_CEILING_DIRECTORIES'] = $Dir
+        $info.EnvironmentVariables['GIT_TERMINAL_PROMPT'] = '0'
+        foreach ($who in @('AUTHOR','COMMITTER')) {
+            $info.EnvironmentVariables["GIT_${who}_NAME"] = 'TaskFoot Check'
+            $info.EnvironmentVariables["GIT_${who}_EMAIL"] = 'check@taskfoot.local'
+        }
+        $p = [Diagnostics.Process]::Start($info)
+        try {
+            $p.WaitForExit()
+            if ($p.ExitCode -ne 0) { throw "git failed: $($GitArgs -join ' ')" }
+        } finally { $p.Dispose() }
     }
-    $env:GIT_AUTHOR_NAME = 'TaskFoot Check'; $env:GIT_AUTHOR_EMAIL = 'check@taskfoot.local'
-    $env:GIT_COMMITTER_NAME = 'TaskFoot Check'; $env:GIT_COMMITTER_EMAIL = 'check@taskfoot.local'
     & $run $repo @('init','-b','main')
     [IO.File]::WriteAllText((Join-Path $repo '.gitignore'), "target/`n")
     [IO.File]::WriteAllText((Join-Path $repo 'Cargo.toml'), "[package]`nname=`"demo`"`n")
@@ -107,11 +129,11 @@ function New-TaskFootGitFixture([string]$Dir) {
     $null = [IO.Directory]::CreateDirectory((Join-Path $repo 'target\debug'))
     [IO.File]::WriteAllBytes((Join-Path $repo 'target\debug\main.bin'), (New-Object byte[] 262144))
     $merged = Join-Path $Dir 'wt-merged'
-    & $run $repo @('worktree','add','-b','feat/merged',$merged)
+    & $run $repo @('worktree','add','-b','feat/merged','../wt-merged')
     $null = [IO.Directory]::CreateDirectory((Join-Path $merged 'target\debug'))
     [IO.File]::WriteAllBytes((Join-Path $merged 'target\debug\sub.bin'), (New-Object byte[] 524288))
     $dirty = Join-Path $Dir 'wt-dirty'
-    & $run $repo @('worktree','add','-b','feat/wip',$dirty)
+    & $run $repo @('worktree','add','-b','feat/wip','../wt-dirty')
     [IO.File]::WriteAllText((Join-Path $dirty 'notes.txt'), 'uncommitted draft')
     & $run $repo @('branch','chore/old-merged','HEAD')
     return $repo
@@ -140,7 +162,7 @@ function Invoke-TaskFootVisualTest([string]$Case) {
     }
     $inputs = @()
     $gitTarget = $null
-    if ($Case -in @('home','history','disk','cart')) { $inputs = @(New-TaskFootSpaceFixture $temp ($Case -eq 'cart')) }
+    if ($Case -in @('home','history','disk','cart','memory')) { $inputs = @(New-TaskFootSpaceFixture $temp ($Case -eq 'cart')) }
     if ($Case -eq 'worktrees') { $gitTarget = New-TaskFootGitFixture $temp }
     try {
         if ($Case -eq 'cart') {
@@ -178,13 +200,26 @@ function Invoke-TaskFootVisualTest([string]$Case) {
         if ($report.failure -or $report.errors.Count -or !$report.checks.Count) {
             throw ($report | ConvertTo-Json -Depth 6)
         }
-        if ($job.ExitCode -ne 0) { throw "Exit $($job.ExitCode). Check the test WebView profile." }
+        if ($job.ExitCode -ne 0) {
+            # The page can finish successfully before the host reports a
+            # runtime failure. Only count file names in this test profile.
+            $reports = Join-Path $state 'TaskFoot\WebView\EBWebView\Crashpad\reports'
+            if ([IO.Directory]::Exists($reports)) {
+                Assert-TaskFootTestPath $reports
+                $count = @(Get-ChildItem -LiteralPath $reports -File -Filter '*.dmp' -Force).Count
+                if ($count) {
+                    throw "$Case failed with $count WebView2 crash report(s). Keep dumps private. Exit $($job.ExitCode)."
+                }
+            }
+            throw "Exit $($job.ExitCode). Check the test WebView profile."
+        }
         if ($Case -eq 'cart') {
             foreach ($item in @('scratch.tmp','logs\output.log','build.log','test.db','locked.tmp')) {
                 Assert-TaskFootTestPath (Join-Path $temp $item)
             }
         }
         if ($report.frames) { Write-Host ($report.frames | ConvertTo-Json -Compress) }
+        if ($report.memory) { Write-Host ($report.memory | ConvertTo-Json -Depth 5 -Compress) }
         Write-Host "$Case passed $($report.checks.Count) checks"
     } finally {
         if ($lock) { $lock.Dispose() }
@@ -203,6 +238,6 @@ function Invoke-TaskFootVisualTest([string]$Case) {
 
 Assert-TaskFootTestPath $gui
 Assert-TaskFootTestPath $probe
-$cases = if ($Suite -eq 'all') { @('home','starter','history','vault','cart','perf','tray') } else { @($Suite) }
+$cases = if ($Suite -eq 'all') { @('home','starter','live','disk','history','vault','cart','perf','tray','worktrees','memory') } else { @($Suite) }
 foreach ($case in $cases) { Invoke-TaskFootVisualTest $case }
 Write-Host 'Screenshots and receipts kept in the test folders printed above. This check never commits a move to the system Recycle Bin.'

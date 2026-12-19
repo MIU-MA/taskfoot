@@ -5,6 +5,7 @@ use platform::{Browse, Progress};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    cell::LazyCell,
     collections::HashMap,
     path::PathBuf,
     process::{Command, Stdio},
@@ -57,16 +58,27 @@ fn snapshot_suppresses_only_unchanged_history_or_trace() {
     assert_ne!(snapshot(current, &seen).unwrap()["revision"], seen);
 }
 
+type Sender = mpsc::SyncSender<Job>;
 pub struct Lane {
-    tx: mpsc::SyncSender<Job>,
+    tx: LazyCell<Sender, Box<dyn FnOnce() -> Sender>>,
     active: Busy,
 }
 
 impl Lane {
-    pub fn start(proxy: EventLoopProxy<Notice>, session: Uuid) -> Self {
-        let (tx, rx) = mpsc::sync_channel::<Job>(3);
+    pub fn new(proxy: EventLoopProxy<Notice>, session: Uuid) -> Self {
         let active = Busy::default();
         let running = active.clone();
+        Self {
+            tx: LazyCell::new(Box::new(move || Self::start(running, proxy, session))),
+            active,
+        }
+    }
+
+    // A live-only session needs neither the scan nor the history thread.
+    // Checking for pending work must not create either of them. Once used,
+    // each queue keeps the same Service and ordering for this view.
+    fn start(running: Busy, proxy: EventLoopProxy<Notice>, session: Uuid) -> Sender {
+        let (tx, rx) = mpsc::sync_channel::<Job>(3);
         thread::spawn(move || {
             let mut service = Service::default();
             while let Ok((call, progress)) = rx.recv() {
@@ -76,22 +88,21 @@ impl Lane {
                 } else {
                     service.handle(call, &progress, &proxy)
                 };
+                let result = super::reply(id, value);
                 running.lock().unwrap().remove(&id);
-                if proxy
-                    .send_event(Notice::Return(session, id, value))
-                    .is_err()
-                {
+                if proxy.send_event(Notice::Return(session, result)).is_err() {
                     break;
                 }
             }
         });
-        Self { tx, active }
+        tx
     }
     #[cfg(windows)]
     pub fn busy(&self) -> bool {
         !self.active.lock().is_ok_and(|active| active.is_empty())
     }
     pub fn send(&self, call: Call) -> bool {
+        let tx = LazyCell::force(&self.tx);
         // Register before queueing. Cancel must also reach a request waiting
         // behind a scan, even before the worker has received it.
         let id = call.id;
@@ -101,7 +112,7 @@ impl Lane {
         }
         let progress = Arc::new(Progress::default());
         active.insert(id, progress.clone());
-        if self.tx.try_send((call, progress)).is_err() {
+        if tx.try_send((call, progress)).is_err() {
             active.remove(&id);
             return false;
         }
@@ -456,16 +467,26 @@ fn confirmation_is_expiring_bound_to_the_prepared_item_and_consumed_on_failure()
 #[test]
 fn cancellation_reaches_the_queue_without_overwriting_an_active_id() {
     let (tx, rx) = mpsc::sync_channel(1);
+    let started = std::rc::Rc::new(std::cell::Cell::new(false));
+    let flag = started.clone();
     let lane = Lane {
-        tx,
+        tx: LazyCell::new(Box::new(move || {
+            flag.set(true);
+            tx
+        })),
         active: Busy::default(),
     };
+    #[cfg(windows)]
+    assert!(!lane.busy());
+    assert!(lane.control(123, true).is_none());
+    assert!(!started.get());
     let request = |id| Call {
         id,
         op: "scan".into(),
         data: json!({}),
     };
     assert!(lane.send(request(1)));
+    assert!(started.get());
     assert!(!lane.send(request(1)));
     assert!(!lane.send(request(2)));
     assert!(lane.control(2, true).is_none());

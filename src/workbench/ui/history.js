@@ -66,10 +66,16 @@ function renderNav(){
   $('#find-task').oninput=e=>{h.query=e.target.value.toLowerCase().trim();chooseFirst()};
   receiptList();
 }
+// A disconnected observer can still hold the old SVG and all its samples
+// through the paint closure if the page retains the observer itself.
+function releaseChart(){
+  historyPage.observer?.disconnect();
+  historyPage.observer=null;
+}
 function chooseFirst(){
   const list=filters(),h=historyPage;
   if(list.length===0){
-    clearTimeout(h.timer);cancelMeasure();h.observer?.disconnect();h.token++;h.run=null;h.details=null;
+    clearTimeout(h.timer);cancelMeasure();releaseChart();h.token++;h.run=null;h.details=null;
     $('#receipt-body').innerHTML=empty('search','没有匹配的任务','切换筛选条件，或追踪一个新命令。',action('allBills','查看全部'));
     receiptList();return;
   }
@@ -171,7 +177,7 @@ async function fetchDetails(id,now=false,refresh=false){
     const running=ui.running.has(id);
     if(now&&h.details){fail(err);renderDetails(true)}
     else{
-      h.observer?.disconnect();h.details=null;h.plan=[];
+      releaseChart();h.details=null;h.plan=[];
       $('#receipt-body').innerHTML=running?loading('正在登记任务…'):empty('alert','还没有完整账单',err.message,action('reloadOne','重新读取','refresh'));
     }
     if(running)schedule(id);
@@ -262,7 +268,7 @@ function renderDetails(refresh=false){
     ${!h.bill?receiptEvidence(d,reason,false):''}
     ${r.recoverable_count>0?`<div class="panel block"><div class="split"><h3>可检查的缓存 · ${r.recoverable_count}</h3>${action('plan','检查隔离条件','vault','tight')}</div><div id="plan"></div></div>`:''}`;
   if(refresh){pane.scrollTop=was;$('#pids')?.scrollTo(pills,0)}
-  h.observer?.disconnect();
+  releaseChart();
   if(points.length){
     const node=$('#plot');
     let width;
@@ -331,7 +337,8 @@ views.history={
   },
   leave(){
     const h=historyPage;
-    h.token++;h.refreshing=false;clearTimeout(h.timer);cancelMeasure();h.observer?.disconnect();h.details=null;
+    h.token++;h.refreshing=false;clearTimeout(h.timer);cancelMeasure();releaseChart();
+    h.details=null;h.report=null;h.list=[];h.plan=[];h.workspace=null;
   },
   finished({run}){
     if(historyPage.mode==='activity')loadActivity(true);
@@ -364,7 +371,7 @@ async function showPlan(){
 Object.assign(actions,{
   receipt(id,target,e,bill=false){
     const h=historyPage;
-    cancelMeasure();h.observer?.disconnect();
+    cancelMeasure();releaseChart();
     h.run=id;h.workspace=null;h.member=null;h.details=null;h.bill=bill;h.plan=[];
     $('#receipt-body').scrollTop=0;
     $('#receipt-body').innerHTML=loading('正在读取任务…');
@@ -435,7 +442,7 @@ async function readVault(){
       </section>`;
   }catch(err){if(ui.epoch===epoch)$('#body').innerHTML=empty('alert','无法核对隔离记录',err.message,action('refreshVault','重试','refresh'))}
 }
-views.vault={enter:readVault};
+views.vault={enter:readVault,leave(){vault.entries=[]}};
 const vaultOp=(kind,i)=>{
   const entry=vault.entries[+i];
   if(entry)return reviewAction({kind,run:entry.run,token:entry.token},readVault);

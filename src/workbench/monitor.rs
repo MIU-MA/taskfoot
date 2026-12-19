@@ -1,6 +1,5 @@
 //! No command lines, environment, disk paths or process handles are sent to the UI.
 use serde::Serialize;
-use serde_json::Value;
 #[cfg(not(windows))]
 use std::collections::HashMap;
 #[cfg(not(windows))]
@@ -87,9 +86,6 @@ pub struct Monitor {
 impl Monitor {
     pub fn reset(&mut self) {
         *self = Self::default();
-    }
-    pub fn read(&mut self, limit: usize) -> Result<Value, String> {
-        serde_json::to_value(self.sample(limit)?).map_err(|_| "无法整理本次采样".into())
     }
     #[cfg(windows)]
     pub(super) fn sample(&mut self, limit: usize) -> Result<Snapshot, String> {

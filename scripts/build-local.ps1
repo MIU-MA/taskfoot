@@ -3,6 +3,7 @@
 [CmdletBinding(DefaultParameterSetName='Package')]
 param(
     [Parameter(ParameterSetName='Package')][switch]$Verify,
+    [Parameter(ParameterSetName='Package')][switch]$SoftwareTest,
     [Parameter(ParameterSetName='Check', Mandatory)][switch]$Check,
     [Parameter(ParameterSetName='BenchWorkflow', Mandatory)][switch]$BenchWorkflow,
     [Parameter(ParameterSetName='BenchHooks', Mandatory)][switch]$BenchHooks,
@@ -127,10 +128,15 @@ try {
         if ($LASTEXITCODE) { throw 'Hook benchmark failed' }
         return
     }
-    & $cargo build --locked --offline --release --target-dir target --bin taskfoot --bin taskfoot-gui --example demo --example bench_desktop --example taskfoot_probe
+    $renderOptions = @()
+    if ($SoftwareTest) {
+        Write-Host 'Local software rendering diagnostic build. Runtime support may vary.'
+        $renderOptions = @('--features','software-render-test')
+    }
+    & $cargo build --locked --offline --release --target-dir target --bin taskfoot --bin taskfoot-gui --example demo --example bench_desktop --example taskfoot_probe @renderOptions
     if ($LASTEXITCODE) { throw 'Failed to build CLI, desktop, demo and benchmark' }
     if ($Verify) {
-        & $cargo test --locked --offline --release --target-dir target --all-targets
+        & $cargo test --locked --offline --release --target-dir target --all-targets @renderOptions
         if ($LASTEXITCODE) { throw 'Release regression failed' }
     }
     foreach ($relative in 'target\release\taskfoot.exe', 'target\release\taskfoot-gui.exe', 'target\release\examples\demo.exe', 'target\release\examples\bench_desktop.exe', 'target\release\examples\taskfoot_probe.exe') {

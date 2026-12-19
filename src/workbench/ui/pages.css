@@ -270,7 +270,11 @@ dialog.batch{width:min(595px,90vw)}
 #body>.disk-layout:first-child{animation:none}
 #elapsed{font-variant-numeric:tabular-nums}
 #disk-list .drow,.processes .line{content-visibility:auto;contain-intrinsic-block-size:auto 45px}
-.processes .line{contain-intrinsic-block-size:auto 55px}
+#live-list{--proc-height:55px;--proc-child-height:39px;overflow-anchor:none}
+@media(max-height:670px){#live-list{--proc-height:47px}}
+.processes .line{height:var(--proc-height);contain-intrinsic-block-size:auto var(--proc-height)}
+.processes .line.sub{height:var(--proc-child-height);contain-intrinsic-block-size:auto var(--proc-child-height)}
+.processes .bar span{transition:none}
 
 .trace-head .tabs button{padding:5px 9px;font-size:12px}
 .trace-head h3{white-space:nowrap}

@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="714" viewBox="0 0 1080 714" role="img" aria-labelledby="title desc">
+<title id="title">TaskFoot v0.347 · Windows 工作台整组内存抽样</title>
+<desc id="desc">横轴为唤醒后连续观察的一小时，每 15 分钟取中位数，单位 MiB。三个窗口单独统计，完整读数见同名 CSV 的 F 组 segment 1。</desc>
+<rect width="1080" height="714" fill="#ffffff"/>
+<g font-family="Segoe UI, Microsoft YaHei UI, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+<text x="34" y="42" font-size="26" font-weight="700" fill="#14233f" text-anchor="start">工作台开着，内存如何变化？</text>
+<text x="1042" y="40" font-size="14" font-weight="600" fill="#506282" text-anchor="end">TASKFOOT   /   v0.347</text>
+<text x="35" y="72" font-size="16" font-weight="400" fill="#425371" text-anchor="start">唤醒后连续观察一小时。每 15 秒采样一次，含本轮窗口和它的辅助进程。</text>
+<path d="M36 102L69 102" fill="none" stroke="#1a56bd" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="80" y="107" font-size="16" font-weight="600" fill="#1a56bd" text-anchor="start">完整总览</text>
+<path d="M223 102L256 102" fill="none" stroke="#08796d" stroke-width="3" stroke-dasharray="9 4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="267" y="107" font-size="16" font-weight="600" fill="#08796d" text-anchor="start">软件绘制测试版</text>
+<path d="M450 102L483 102" fill="none" stroke="#9b5125" stroke-width="3" stroke-dasharray="3 5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="494" y="107" font-size="16" font-weight="600" fill="#9b5125" text-anchor="start">轻量首页</text>
+<text x="1041" y="106" font-size="14" font-weight="400" fill="#506282" text-anchor="end">Windows 11   ·   单位 MiB</text>
+<text x="35" y="141" font-size="18" font-weight="650" fill="#14233f" text-anchor="start">整组私有工作集</text>
+<text x="206" y="141" font-size="14" font-weight="400" fill="#425371" text-anchor="start">当前驻留的独享内存</text>
+<path d="M72 355L962 355" fill="none" stroke="#dde4ed" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="60" y="360" font-size="14" font-weight="400" fill="#5a6a85" text-anchor="end">0</text>
+<path d="M72 306L962 306" fill="none" stroke="#dde4ed" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="60" y="311" font-size="14" font-weight="400" fill="#5a6a85" text-anchor="end">20</text>
+<path d="M72 257L962 257" fill="none" stroke="#dde4ed" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="60" y="262" font-size="14" font-weight="400" fill="#5a6a85" text-anchor="end">40</text>
+<path d="M72 208L962 208" fill="none" stroke="#dde4ed" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="60" y="213" font-size="14" font-weight="400" fill="#5a6a85" text-anchor="end">60</text>
+<path d="M72 159L962 159" fill="none" stroke="#dde4ed" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="60" y="164" font-size="14" font-weight="400" fill="#5a6a85" text-anchor="end">80</text>
+<path d="M72 159L72 355" fill="none" stroke="#edf1f6" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="72" y="377" font-size="14" font-weight="400" fill="#506282" text-anchor="middle">0 分</text>
+<path d="M294.5 159L294.5 355" fill="none" stroke="#edf1f6" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="294.5" y="377" font-size="14" font-weight="400" fill="#506282" text-anchor="middle">15 分</text>
+<path d="M517 159L517 355" fill="none" stroke="#edf1f6" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="517" y="377" font-size="14" font-weight="400" fill="#506282" text-anchor="middle">30 分</text>
+<path d="M739.5 159L739.5 355" fill="none" stroke="#edf1f6" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="739.5" y="377" font-size="14" font-weight="400" fill="#506282" text-anchor="middle">45 分</text>
+<path d="M962 159L962 355" fill="none" stroke="#edf1f6" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="962" y="377" font-size="14" font-weight="400" fill="#506282" text-anchor="middle">60 分</text>
+<path d="M183.3 207.5L405.8 218.5L628.3 219.5L850.8 215.9" fill="none" stroke="#1a56bd" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="850.8" cy="215.9" r="3.5" fill="#1a56bd" stroke="#fff" stroke-width="1"/>
+<path d="M183.3 223.6L405.8 238.7L628.3 238.4L850.8 238.5" fill="none" stroke="#08796d" stroke-width="2.6" stroke-dasharray="9 4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="850.8" cy="238.5" r="3.5" fill="#08796d" stroke="#fff" stroke-width="1"/>
+<path d="M183.3 321.7L405.8 320.9L628.3 319.9L850.8 318.7" fill="none" stroke="#9b5125" stroke-width="2.6" stroke-dasharray="3 5" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="850.8" cy="318.7" r="3.5" fill="#9b5125" stroke="#fff" stroke-width="1"/>
+<path d="M855.8 318.7L972 318.7" fill="none" stroke="#9b5125" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="978" y="323.7" font-size="16" font-weight="650" fill="#9b5125" text-anchor="start">14.8</text>
+<path d="M855.8 238.5L972 238.5" fill="none" stroke="#08796d" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="978" y="243.5" font-size="16" font-weight="650" fill="#08796d" text-anchor="start">47.6</text>
+<path d="M855.8 215.9L972 215.9" fill="none" stroke="#1a56bd" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="978" y="220.9" font-size="16" font-weight="650" fill="#1a56bd" text-anchor="start">56.8</text>
+<text x="35" y="433" font-size="18" font-weight="650" fill="#14233f" text-anchor="start">整组私有提交</text>
+<text x="206" y="433" font-size="14" font-weight="400" fill="#425371" text-anchor="start">阴影表示每组读数的第 10 至 90 百分位</text>
+<path d="M72 647L962 647" fill="none" stroke="#dde4ed" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="60" y="652" font-size="14" font-weight="400" fill="#5a6a85" text-anchor="end">0</text>
+<path d="M72 598L962 598" fill="none" stroke="#dde4ed" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="60" y="603" font-size="14" font-weight="400" fill="#5a6a85" text-anchor="end">75</text>
+<path d="M72 549L962 549" fill="none" stroke="#dde4ed" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="60" y="554" font-size="14" font-weight="400" fill="#5a6a85" text-anchor="end">150</text>
+<path d="M72 500L962 500" fill="none" stroke="#dde4ed" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="60" y="505" font-size="14" font-weight="400" fill="#5a6a85" text-anchor="end">225</text>
+<path d="M72 451L962 451" fill="none" stroke="#dde4ed" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="60" y="456" font-size="14" font-weight="400" fill="#5a6a85" text-anchor="end">300</text>
+<path d="M72 451L72 647" fill="none" stroke="#edf1f6" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="72" y="669" font-size="14" font-weight="400" fill="#506282" text-anchor="middle">0 分</text>
+<path d="M294.5 451L294.5 647" fill="none" stroke="#edf1f6" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="294.5" y="669" font-size="14" font-weight="400" fill="#506282" text-anchor="middle">15 分</text>
+<path d="M517 451L517 647" fill="none" stroke="#edf1f6" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="517" y="669" font-size="14" font-weight="400" fill="#506282" text-anchor="middle">30 分</text>
+<path d="M739.5 451L739.5 647" fill="none" stroke="#edf1f6" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="739.5" y="669" font-size="14" font-weight="400" fill="#506282" text-anchor="middle">45 分</text>
+<path d="M962 451L962 647" fill="none" stroke="#edf1f6" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="962" y="669" font-size="14" font-weight="400" fill="#506282" text-anchor="middle">60 分</text>
+<path d="M183.3 489.5L405.8 489.2L628.3 489.1L850.8 488.8L850.8 487.6L628.3 488.3L405.8 488.4L183.3 488.4Z" fill="#1a56bd" opacity=".15"/>
+<path d="M183.3 488.9L405.8 488.9L628.3 488.7L850.8 488.2" fill="none" stroke="#1a56bd" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="850.8" cy="488.2" r="3.5" fill="#1a56bd" stroke="#fff" stroke-width="1"/>
+<path d="M183.3 558.8L405.8 558.8L628.3 558.5L850.8 558.2L850.8 557.3L628.3 557.6L405.8 557.8L183.3 557.4Z" fill="#08796d" opacity=".15"/>
+<path d="M183.3 558.4L405.8 558.4L628.3 558.2L850.8 557.8" fill="none" stroke="#08796d" stroke-width="2.6" stroke-dasharray="9 4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="850.8" cy="557.8" r="3.5" fill="#08796d" stroke="#fff" stroke-width="1"/>
+<path d="M183.3 631.1L405.8 628.4L628.3 628.2L850.8 627.3L850.8 624.7L628.3 626L405.8 625.9L183.3 627.2Z" fill="#9b5125" opacity=".15"/>
+<path d="M183.3 628.7L405.8 627.3L628.3 627L850.8 626" fill="none" stroke="#9b5125" stroke-width="2.6" stroke-dasharray="3 5" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="850.8" cy="626" r="3.5" fill="#9b5125" stroke="#fff" stroke-width="1"/>
+<path d="M855.8 626L972 626" fill="none" stroke="#9b5125" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="978" y="631" font-size="16" font-weight="650" fill="#9b5125" text-anchor="start">32.1</text>
+<path d="M855.8 557.8L972 557.8" fill="none" stroke="#08796d" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="978" y="562.8" font-size="16" font-weight="650" fill="#08796d" text-anchor="start">136.5</text>
+<path d="M855.8 488.2L972 488.2" fill="none" stroke="#1a56bd" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="978" y="493.2" font-size="16" font-weight="650" fill="#1a56bd" text-anchor="start">243.1</text>
+<text x="35" y="699" font-size="14" font-weight="400" fill="#506282" text-anchor="start">每 15 分钟一组，右侧标出最后一组中位数。数据对应 CSV 的 F 组第 2 段。</text>
+</g>
+</svg>

@@ -92,7 +92,7 @@ let requestId=0,toastHandle;
 function request(op,data=null){
   const id=++requestId;
   const promise=new Promise((resolve,reject)=>{
-    pending.set(id,{resolve,reject});
+    pending.set(id,{op,resolve,reject});
     try {
       const message=JSON.stringify({op,data,id});
       if(message.length>16384&&new TextEncoder().encode(message).length>65536)throw new Error('请求太长，请缩短路径或命令后重试');

@@ -1,6 +1,6 @@
 [package]
 name = "taskfoot"
-version = "0.3.46"
+version = "0.3.47"
 edition = "2024"
 publish = false
 default-run = "taskfoot"
@@ -8,6 +8,8 @@ default-run = "taskfoot"
 [features]
 # Local visual smoke tests only. The distributed build has no screenshot API.
 workbench-check = []
+# Windows A/B diagnostics only. Never required by the default portable build.
+software-render-test = []
 
 [[bin]]
 name = "taskfoot-gui"
@@ -33,6 +35,9 @@ rfd = { version = "0.18", default-features = false, features = ["gtk3"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 shlex = "2"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_ProcessSnapshotting"] }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"

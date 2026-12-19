@@ -1,7 +1,7 @@
 # Produce a new, unsigned portable archive from an offline Windows x64 build.
 # No publication, signing, plugin installation, or in-place upgrade.
 [CmdletBinding()]
-param([string]$Toolchain, [switch]$Verify)
+param([string]$Toolchain, [switch]$Verify, [switch]$SoftwareTest)
 $ErrorActionPreference = 'Stop'
 $root = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
 $target = Join-Path $root 'target'
@@ -9,12 +9,13 @@ $utf8 = [Text.UTF8Encoding]::new($false)
 if ((Test-Path -LiteralPath $target) -and ((Get-Item -LiteralPath $target -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
     throw 'Use a local, non-redirected target directory.'
 }
-& "$PSScriptRoot\build-local.ps1" -Toolchain $Toolchain -Verify:$Verify
+& "$PSScriptRoot\build-local.ps1" -Toolchain $Toolchain -Verify:$Verify -SoftwareTest:$SoftwareTest
 $release = Join-Path $target 'release'
 $about = & "$release\taskfoot.exe" --version
 if ($LASTEXITCODE -or $about -cnotmatch '^TaskFoot ([0-9]+\.[0-9]+)$') { throw 'Unknown version.' }
 $version = $Matches[1]
-$name = "TaskFoot-v$version-windows-x64"
+$variant = if ($SoftwareTest) { '-software-test' } else { '' }
+$name = "TaskFoot-v${version}${variant}-windows-x64"
 $package = Join-Path $target $name
 $zip = "$package.zip"
 foreach ($entry in $package, $zip, "$zip.sha256") {
@@ -34,7 +35,8 @@ function Copy-TaskFootPackageFile([string]$From, [string]$Relative) {
 foreach ($file in 'taskfoot.exe','taskfoot-gui.exe','examples\demo.exe','examples\bench_desktop.exe','examples\taskfoot_probe.exe') {
     Copy-TaskFootPackageFile "$release\$file" ([IO.Path]::GetFileName($file))
 }
-$docs = @("v$version.md", 'v0.345.md', 'v0.344.md', 'v0.343.md', 'v0.342.md', 'v0.341.md', 'v0.340.md',
+$docs = @("v$version.md", 'memory-v0.347.csv', 'memory-v0.347.svg',
+    'v0.346.md', 'v0.345.md', 'v0.344.md', 'v0.343.md', 'v0.342.md', 'v0.341.md', 'v0.340.md',
     'workbench-home.png','workbench-help.png','workbench-start.png','workbench-sample-bill.png',
     'workbench-history.png','workbench-disk.png','workbench-overview.png','workbench-sun.png',
     'workbench-timeline.png','workbench-compact.png','workbench-search.png','workbench-live.png')
@@ -44,7 +46,9 @@ foreach ($doc in $docs | Select-Object -Unique) {
 foreach ($file in 'growth.json','samples.csv','self_probe.rs') {
     Copy-TaskFootPackageFile "$root\fixtures\trace\$file" "fixtures/trace/$file"
 }
-$guide = [IO.File]::ReadAllText("$root\docs\portable.txt").Replace('@VERSION@', $version)
+$guide = [IO.File]::ReadAllText("$root\docs\portable.txt").Replace('@VERSION@', $version).Replace('@VARIANT@', $variant)
+if (!$guide.Contains("TaskFoot v$version$variant ") -or !$guide.Contains("docs/v$version.md") -or
+    $guide -match '@[A-Z_]+@') { throw 'Unexpected portable guide version or document reference.' }
 [IO.File]::WriteAllText("$package\README.txt", $guide, [Text.UTF8Encoding]::new($true))
 $contents.Add('README.txt')
 $staging = @{}

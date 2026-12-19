@@ -23,32 +23,36 @@ pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
 pub struct Child {
     pub desktop: HDESK,
     pub process: HANDLE,
-    job: OwnedHandle,
+    pub(super) job: OwnedHandle,
 }
 
 // The test desktop and its scratch profile must outlive the browser, not
 // just the host window. This private job imposes no limits or termination
 // policy. A timeout preserves the entire fixture for inspection.
 impl Child {
+    pub fn accounting(&self) -> io::Result<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION> {
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: valid private job and exactly one writable output structure.
+        if unsafe {
+            QueryInformationJobObject(
+                self.job.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                (&raw mut info).cast(),
+                size_of_val(&info) as u32,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info)
+    }
+
     pub fn wait_empty(&self) -> io::Result<()> {
         use std::time::{Duration, Instant};
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-            // SAFETY: this unshared job belongs only to this launch.
-            if unsafe {
-                QueryInformationJobObject(
-                    self.job.as_raw_handle(),
-                    JobObjectBasicAccountingInformation,
-                    (&raw mut info).cast(),
-                    size_of_val(&info) as u32,
-                    null_mut(),
-                )
-            } == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            if info.ActiveProcesses == 0 {
+            if self.accounting()?.ActiveProcesses == 0 {
                 return Ok(());
             }
             if Instant::now() >= deadline {

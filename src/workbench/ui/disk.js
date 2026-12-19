@@ -33,6 +33,10 @@ for(const name of ['click','dblclick','keydown','change']){
     e.preventDefault();e.stopImmediatePropagation();
   },true);
 }
+function stopMap(){
+  disk.observer?.disconnect();
+  disk.observer=null;
+}
 function leaveScan(){
   if(!disk.job)return;
   clearInterval(disk.job.timer);clearTimeout(disk.job.delay);
@@ -45,15 +49,22 @@ async function scanFolder(target,trail=[],drill=false){
   const receipt=!drill&&target.run?target:null;
   const wtKey=!drill&&target.worktree?target:null;
   const refresh=!drill&&!wtKey&&(target===disk.view?.root||receipt&&disk.receipt===receipt)&&!!$('#crumbs');
-  if(!refresh)disk.observer?.disconnect();
+  if(!refresh)stopMap();
   const path=drill?disk.view.root+(boot.platform==='windows'?'\\':'/')+target.name:wtKey?(wtKey.label||'Git 工作树'):receipt?(receipt.dir==='work'?'任务工作目录':'任务临时目录'):target;
   if(!refresh)heading('磁盘空间','',action('stopScan','停止','close'));
   title('scanning');
   if(!refresh)$('#body').innerHTML=`<section class="panel scan-wait"><i class="spinner"></i><h2>正在统计文件大小</h2><p class="selectable">${esc(disk.hidden?'已隐藏根路径':path)}</p><small id="scan-count">正在检查目录…</small></section>`;
   const task=drill?request('drill',{key:target.key}):wtKey?request('worktree_scan',{key:wtKey.worktree}):request('scan',{...(receipt||{root:target}),revision:refresh?disk.view.revision:null});
+  // A slow host must not create a queue of obsolete progress requests.
+  // In-place refresh keeps the previous view and has no item counter.
+  let reading=false;
   const progress=async()=>{
-    const value=await request('progress',task.id).catch(()=>null);
-    if(task===disk.job&&value!=null&&$('#scan-count'))$('#scan-count').textContent=`已查看 ${num(value)} 项`;
+    if(reading||task!==disk.job||!$('#scan-count'))return;
+    reading=true;
+    try{
+      const value=await request('progress',task.id).catch(()=>null);
+      if(task===disk.job&&value!=null&&$('#scan-count'))$('#scan-count').textContent=`已查看 ${num(value)} 项`;
+    }finally{reading=false}
   };
   disk.job=task;
   if(refresh)task.delay=setTimeout(()=>{
@@ -61,7 +72,7 @@ async function scanFolder(target,trail=[],drill=false){
     const button=$('[data-do=rescan]');
     if(button){button.innerHTML='<i class="spinner"></i>';button.dataset.do='stopScan';button.title='停止';}
   },320);
-  task.timer=setInterval(progress,430);
+  if(!refresh)task.timer=setInterval(progress,430);
   disk.error=null;
   try{
     const result=await task;
@@ -135,7 +146,7 @@ function diskRender(){
   </section>`;
   $('#disk-search').oninput=e=>{disk.q=e.target.value.trim().toLowerCase();diskRows()};
   drawCrumbs();showChanges();
-  disk.observer?.disconnect();
+  stopMap();
   disk.observer=new ResizeObserver(([entry])=>{
     const {width,height}=entry.contentRect;
     if(ui.page==='disk'&&entry.target===$('#map')&&(Math.abs(width-disk.mapWidth)>.6||Math.abs(height-disk.mapHeight)>.6))paintMap()
@@ -255,7 +266,7 @@ views.disk={
     else if(disk.view)diskRender();
     else diskPlace();
   },
-  leave(){leaveScan();disk.observer?.disconnect()},
+  leave(){leaveScan();stopMap()},
   paint:paintMap
 };
 Object.assign(actions,{
@@ -265,7 +276,7 @@ Object.assign(actions,{
     if(p)scanFolder(p);
     else if(key!=='profile')toast('未找到常用目录，请手动选择',true);
   },
-  chooseDisk(){disk.error=null;disk.observer?.disconnect();diskPlace()},
+  chooseDisk(){disk.error=null;stopMap();diskPlace()},
   resumeDisk:diskRender,
   stopScan(){leaveScan();diskRender();toast('已停止扫描')},
   rescan(){if(disk.view)scanFolder(disk.trail.length===1&&disk.receipt||disk.view.root,disk.trail.slice(0,-1))},
