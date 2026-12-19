@@ -515,11 +515,16 @@ fn walk(
     };
     let mut frame = state.frame(root.node, ".".to_owned(), group, &mut totals, ecology);
     if let Selection::Run([_, tmp, work], _) = selection {
-        let entries: Vec<_> = frame
+        let mut entries: Vec<_> = frame
             .entries
             .filter(|e| matches!(e.name.as_str(), "tmp" | "work"))
             .collect();
-        if entries.len() != 2
+        if totals.warnings.contains("scan_limit") {
+            // A cut-off listing cannot prove that a registered name is missing.
+            // Visit neither subtree. Keep the limit warning and still recheck
+            // both bindings by handle below, even when the budget is zero.
+            entries.clear();
+        } else if entries.len() != 2
             || [("tmp", tmp), ("work", work)]
                 .iter()
                 .any(|(name, expected)| {

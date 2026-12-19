@@ -298,10 +298,10 @@ impl App {
             Page::History => command.push("\" --history"),
             Page::Timeline => command.push("\" --timeline"),
             Page::Live | Page::Soak(_, soak::View::Lite) | Page::Switch(_) | Page::Minimize(_) => {
-                command.push("\"")
+                command.push("\" --lite")
             }
             Page::Full | Page::Soak(_, soak::View::Live) | Page::Standby { .. } => {
-                command.push("\" --full")
+                command.push("\"")
             }
             // No root argument. Load the real disk landing page without scanning.
             Page::Soak(_, soak::View::Idle) => command.push("\" --scan"),
@@ -955,7 +955,7 @@ fn live_test(stress: bool, page: Page) -> io::Result<()> {
     } else {
         check(
             !state.join("WebView").try_exists()?,
-            "默认首页意外创建了浏览器配置",
+            "轻量模式意外创建了浏览器配置",
         )?;
     }
     check(
@@ -1014,7 +1014,7 @@ fn exercise_batch(
         check(app.title().ends_with(title), "未停留在总览")?;
         let (_, group) = app.snapshot(&format!("总览 {second} 秒"))?;
         if !matches!(page, Page::Full) {
-            check(group.count() == 1, "默认首页出现额外子进程")?;
+            check(group.count() == 1, "轻量模式出现额外子进程")?;
         }
     }
     if let Page::Switch(rounds) = page {

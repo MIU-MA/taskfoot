@@ -189,6 +189,7 @@ impl State {
     fn open(&self, target: Full) -> Value {
         let mut v = startup(&[]).unwrap();
         v["lite"] = json!(false);
+        v["legacyHome"] = json!(true);
         v["theme"] = json!(self.theme);
         v["tray"] = json!(self.tray);
         let target = if target == Full::Current {

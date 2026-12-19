@@ -52,17 +52,17 @@ function receiptList(){
   const node=$('#records');
   const scroll=node.scrollTop;
   const html=list.map(r=>`<button class="receipt" data-do="receipt" data-id="${esc(r.run_id)}" aria-current="${h.run===r.run_id}">
-     <span class="split"><b class="ellipsis" title="${esc(r.label)}">${esc(r.label)}</b><small>${shortSource(r)}</small></span>
+     <span class="split"><b class="ellipsis" title="${esc(r.label)}">${esc(r.label)}</b><small>${r.source==='command'?'程序':r.label===shortSource(r)?'会话 · '+esc(r.run_id.slice(0,6)):shortSource(r)}</small></span>
      <span class="split"><span class="${warningRow(r)?'warning':activeRow(r)?'positive':'muted'}">${esc(statusRow(r))}</span>
      <span title="${esc(r.started_at)}">${dateText(r.started_at)}</span></span></button>`).join('')||
-     `<p class="muted mini no-record">${h.filter==='abnormal'?'没有匹配的异常任务':'没有匹配的任务'}</p>`;
+     `<p class="muted mini no-record">${h.filter==='abnormal'?'没有需要关注的任务':'没有匹配的任务'}</p>`;
   if(node.contents!==html){node.innerHTML=html;node.contents=html;node.scrollTop=scroll}
   const f=h.report;
   $('#history-foot').textContent=`${list.length}${f?.found>list.length?' / '+num(f.found):''} 条${f?.invalid?' · '+f.invalid+' 条无法读取':''}`;
 }
 function renderNav(){
   const h=historyPage;
-  $('#book-filter').innerHTML=tabs('billFilter',{all:'全部',abnormal:'异常',command:'命令'},h.filter)+search('find-task','搜索名称或编号',h.query);
+  $('#book-filter').innerHTML=tabs('billFilter',{all:'全部',abnormal:'需关注',command:'程序'},h.filter)+search('find-task','搜索名称或编号',h.query);
   $('#find-task').oninput=e=>{h.query=e.target.value.toLowerCase().trim();chooseFirst()};
   receiptList();
 }
@@ -72,11 +72,17 @@ function releaseChart(){
   historyPage.observer?.disconnect();
   historyPage.observer=null;
 }
+function firstProgram(title){
+  const demo=boot.platform==='windows';
+  return empty('history',title,'从「启动追踪」运行程序，就能看到内存曲线和留下的文件。'+(demo?'先试试内置示例，无需填写命令。':''),
+    demo?action('tryExample','预览 10 秒示例','play','primary'):launchBtn());
+}
 function chooseFirst(){
   const list=filters(),h=historyPage;
   if(list.length===0){
     clearTimeout(h.timer);cancelMeasure();releaseChart();h.token++;h.run=null;h.details=null;
-    $('#receipt-body').innerHTML=empty('search','没有匹配的任务','切换筛选条件，或追踪一个新命令。',action('allBills','查看全部'));
+    $('#receipt-body').innerHTML=h.filter==='command'&&!h.query?
+      firstProgram('最近没有程序账单'):empty('search','没有匹配的任务','试试其他关键词，或清除筛选。',action('allBills','查看全部'));
     receiptList();return;
   }
   if(!list.some(r=>r.run_id===h.run))actions.receipt(list[0].run_id);
@@ -92,7 +98,7 @@ async function reloadHistory(options={}){
     const first=options.run||filters()[0]?.run_id;
     if(!h.list.length&&!options.run){
       h.run=null;
-      $('#body').innerHTML=`<section class="panel intro">${empty('history','还没有任务账单','从这里启动一次构建或测试，结束后回来查看内存变化和临时文件。',launchBtn())}</section>`;
+      $('#body').innerHTML=`<section class="panel intro">${firstProgram('还没有任务账单')}</section>`;
       return;
     }
     $('#body').innerHTML=`<section class="receipts">
@@ -100,7 +106,7 @@ async function reloadHistory(options={}){
       <div id="receipt-body"></div>
     </section>`;
     renderNav();
-    if(first)actions.receipt(first,null,null,!!options.bill);
+    if(first)actions.receipt(first,null,null,!!options.bill,!!options.inspectCache);
     else chooseFirst();
   }catch(err){
     if(epoch===ui.epoch)$('#body').innerHTML=empty('alert','任务历史无法读取',err.message,action('refreshHistory','重试','refresh'));
@@ -208,10 +214,71 @@ function gitRefPills(g){
   if(g.upstream_gone)items.push('<span class="tag warn">远程上游已删</span>');
   return `<div class="git-ref-bar">${items.join('')}</div>`;
 }
+// Automatic sessions register folders only. Treat missing, incomplete and
+// empty snapshots as different states, and do not add up possible hard links.
+function sessionDetails(d,notes,expanded){
+  const {row:r,resources:a}=d;
+  const now=a?.current;
+  const known=Number.isFinite(now?.logical_bytes);
+  const folders=[['temp','临时文件'],['work','工作文件']];
+  const recorded=folders.some(([key])=>r[key]?.complete);
+  const shared=r.codex_turns?'同一会话的多次操作可能共用这些文件。':'这里只统计登记的两个目录，不含整个项目。';
+  const context={
+    interrupted:'会话已中断',unfinished:'没有收到结束记录',stopped:'会话已停止',failed:'会话执行失败',
+    succeeded:'会话已结束',running:'会话仍在进行'
+  }[r.outcome]||'状态未记录';
+  let tip=recorded?'下方是当时的记录。':'当时没有完整记录。点「查看当前占用」重新测量。';
+  if(now){
+    tip=known?(now.shared?'存在硬链接，已合并去重，无法按目录拆分。':'显示本次测量的文件大小。'):
+      now.warnings?.includes('permission_denied')?'没有读取权限，无法确认当前大小。':
+      now.warnings?.includes('incomplete_scan')?'有文件未能读取，无法确认完整大小。':
+      '无法核对目录。它可能已移动、被替换或无法访问。';
+  }
+  const rows=folders.map(([key,name])=>{
+    const value=now?now[key+'_bytes']:r[key]?.logical_bytes;
+    const text=now&&now.shared?'已合并':now&&!known?'无法测量':
+      !now&&r[key]?.complete===false?'统计不完整':Number.isFinite(value)?size(value):'未记录';
+    return `<div class="session-row"><span>${icon('folder',17)}${name}</span><b>${text}</b>
+      ${boot.platform==='windows'?btn('taskPath','查看'+name+'的当前内容','right','plain tight',key,'查看文件'):''}</div>`;
+  }).join('');
+  return `<div class="bill-title split">
+    <div><h2 class="ellipsis" title="${esc(r.label)}">${esc(r.label)}${r.label===shortSource(r)?' 会话':''}</h2>
+      <p class="mini muted">${dateText(r.started_at)} · ${shortSource(r)} 自动登记 · ${esc(r.run_id.slice(0,8))}</p>${gitRefPills(r.git_ref)}</div>
+    <span class="tag ${warningRow(r)?'warn':'good'}"><i class="dot"></i>${context}</span></div>
+    <section class="panel block session-folders">
+      <div class="split"><h3>${now?'当前文件':'会话文件'}${known?' · '+size(now.logical_bytes):''}</h3>
+        <div id="measure-action">${action('measure',now?'重新测量':'查看当前占用','refresh','primary')}</div></div>
+      <p class="prose" role="status" ${now?'id="current"':''}>${tip}${shared}</p>
+      ${rows}
+      ${known?fileRanking(a.file_ranking?.files):''}
+    </section>
+    <div class="session-next"><span>${icon('live',18)}</span><div><h3>想看内存曲线？</h3>
+      <p>自动登记只记录目录。用「启动追踪」运行程序，就能看内存变化和退出后仍在运行的进程。</p></div>
+      ${boot.platform==='windows'?action('tryExample','预览 10 秒示例','play','tight'):action('about','查看指南','info','tight')}</div>
+    <details class="panel block proof" ${expanded?'open':''}><summary>记录详情与限制${notes.length?' · '+notes.length+' 条提示':''}</summary>
+      <div class="prose"><span class="selectable mono">${esc(r.run_id)}</span>
+      ${r.git_after?`<p>Git ${esc(r.git_after)}</p>`:''}
+      ${folders.map(([key,name])=>r[key]?`<p>当时的${name} ${size(r[key].logical_bytes)}${r[key].complete?'':'（统计不完整）'}</p>`:'').join('')}
+      ${notes.map(n=>`<p>${esc(n)}</p>`).join('')}</div></details>`;
+}
+function fileRanking(files){
+  return files?.length?`<div class="rank"><div class="split muted mini"><span>按当前文件分配量排行</span><span>分配量 / 文件大小</span></div>
+      ${files.map(f=>`<div class="split"><span class="ellipsis selectable" title="${esc(f.path)}">${esc(f.path)}</span><span>${size(f.allocated_bytes)} / ${size(f.logical_bytes)}</span></div>`).join('')}</div>`:
+    `<p class="prose">${Array.isArray(files)?'当前目录没有可列出的文件。':'本次未取得完整文件排行。'}</p>`;
+}
 function renderDetails(refresh=false){
   const h=historyPage,d=h.details;
   if(!d||!$('#receipt-body'))return;
   const {row:r,resources:a}=d;
+  const pane=$('#receipt-body');
+  const was=pane.scrollTop, pills=$('#pids')?.scrollLeft||0;
+  const reason=[...new Set([...(d.holds||[]),...(d.notes||[])])].filter(Boolean);
+  if(r.source!=='command'){
+    releaseChart();
+    pane.innerHTML=sessionDetails(d,reason,h.bill);
+    if(refresh)pane.scrollTop=was;
+    return;
+  }
   const t=a?.trace,summary=a?.summary;
   const selected=h.member;
   const points=t?.points||[];
@@ -227,17 +294,13 @@ function renderDetails(refresh=false){
   const mainSignal=selected==null?(marks.find(s=>s.present_at_end)||marks[0]||
     signals.find(s=>s.trend==='high_plateau')||signals.find(s=>s.trend==='declined')):signals.find(s=>s.instance===selected);
   const issue=marks.includes(mainSignal);
-  const pane=$('#receipt-body');
-  const was=pane.scrollTop, pills=$('#pids')?.scrollLeft||0;
-  const reason=[...new Set([...(d.holds||[]),...(d.notes||[])])].filter(Boolean);
-  const state=r.source==='command'?`耗时 ${duration(r.elapsed_ms)}${r.exit_code==null?'':' · 退出码 '+r.exit_code}`:'会话目录快照';
+  const state=[Number.isFinite(r.elapsed_ms)?'耗时 '+duration(r.elapsed_ms):'程序追踪',r.exit_code==null?'':'退出码 '+r.exit_code].filter(Boolean).join(' · ');
   const stats=[
     [boot.platform!=='windows'?'根进程驻留峰值':workingSet?'采样工作集峰值':summary?.max_sampled_private_bytes!=null?'采样私有内存峰值':'峰值提交内存',size(peak),'memory'],
-    [r.source==='command'?(last?.disk?.temp_bytes!=null?'末次临时文件':'结算临时文件'):'会话临时文件',size(tmp),'disk'],
+    [last?.disk?.temp_bytes!=null?'末次临时文件':'结算临时文件',size(tmp),'disk'],
     [summary?'末次仍在运行':'退出后初查',remaining==null?'未知':remaining===0?'0 个':`${remaining} 个`,'layers']
   ];
   const summaryText=running?'正在跟踪内存和目录变化':mainSignal?`${mainSignal.name||'进程'} ${mainSignal.pid} · ${noteSignal(mainSignal)}`:
-    r.source!=='command'?'只记录会话目录，无法把增长归给单次操作。':
     remaining>0?'当时仍有进程运行，先确认是否需要保留。':
     r.remaining>0&&remaining===0?'初查时还有进程运行，末次采样时已全部退出。':
     r.remaining>0&&remaining==null?'初查时还有进程运行，末次采样无法确认状态。':
@@ -248,9 +311,10 @@ function renderDetails(refresh=false){
     <p class="mini muted">${dateText(r.started_at)} · ${esc(state)}</p>${gitRefPills(r.git_ref)}</div>
     <span class="tag ${running||!warningRow(r)?'good':'warn'}"><i class="dot"></i>${esc(label)}</span></div>
     <div class="panel receipt-sum">
-      <div class="values">${stats.map(([name,value,sym])=>`<div><span class="label">${icon(sym,15)}${name}</span><strong>${esc(value)}</strong></div>`).join('')}</div>
+      <div class="values">${stats.map(([name,value,sym])=>`<div><span class="label">${icon(sym,15)}${name}</span><strong>${esc(value==='—'?'未记录':value)}</strong></div>`).join('')}</div>
       <p class="sentence ${issue?'warning':''}">${icon(issue?'alert':'live',16)}<span>${esc(summaryText)}</span></p>
     </div>
+    ${r.recoverable_count>0?`<div class="panel block"><div class="split"><h3>任务缓存 · ${r.recoverable_count}</h3>${action('plan','检查缓存','vault','tight')}</div><div id="plan"></div></div>`:''}
     ${h.bill?receiptEvidence(d,reason,true):''}
     ${points.length?`<div class="panel trace">
       <div class="split trace-head"><h3>占用变化</h3>
@@ -265,8 +329,7 @@ function renderDetails(refresh=false){
         ${tabs('billDisk',{allocated_bytes:'分配量',logical_bytes:'文件大小'},h.disk)}</div>
       </div>`:''}
     ${directoryDetails(r,a,running)}
-    ${!h.bill?receiptEvidence(d,reason,false):''}
-    ${r.recoverable_count>0?`<div class="panel block"><div class="split"><h3>可检查的缓存 · ${r.recoverable_count}</h3>${action('plan','检查隔离条件','vault','tight')}</div><div id="plan"></div></div>`:''}`;
+    ${!h.bill?receiptEvidence(d,reason,false):''}`;
   if(refresh){pane.scrollTop=was;$('#pids')?.scrollTo(pills,0)}
   releaseChart();
   if(points.length){
@@ -301,9 +364,7 @@ function directoryDetails(row,a,running){
   const compared=measure?`<div class="current" id="current"><h3>当前占用</h3>
     <p class="prose">分配量 ${size(measure.allocated_bytes)} · 文件 ${size(measure.logical_bytes)} · ${a.logical_delta_bytes==null?'与末次采样不可比较':'比末次采样 '+diff(a.logical_delta_bytes)}</p>
     ${a.directory_delta?`<p class="mini muted">临时目录 ${diff(a.temp_delta_bytes)} · 工作目录 ${diff(a.work_delta_bytes)}</p>`:''}
-    ${files?.length?`<div class="rank"><div class="split muted mini"><span>按当前文件分配量排行</span><span>分配量 / 文件大小</span></div>
-      ${files.map(f=>`<div class="split"><span class="ellipsis selectable" title="${esc(f.path)}">${esc(f.path)}</span><span>${size(f.allocated_bytes)} / ${size(f.logical_bytes)}</span></div>`).join('')}</div>`:
-    `<p class="prose">${Array.isArray(files)?'当前目录没有可列出的文件。':'本次未取得完整文件排行。'}</p>`}</div>`:'';
+    ${fileRanking(files)}</div>`:'';
   return `<div class="panel block dirs">
     <div class="split"><h3>专用目录</h3><div id="measure-action">${!running?action('measure','复测当前占用','refresh','tight'):''}</div></div>
     ${parts}${compared}
@@ -369,13 +430,19 @@ async function showPlan(){
   box.scrollIntoView({block:'nearest'});
 }
 Object.assign(actions,{
-  receipt(id,target,e,bill=false){
+  async receipt(id,target,e,bill=false,inspectCache=false){
     const h=historyPage;
     cancelMeasure();releaseChart();
     h.run=id;h.workspace=null;h.member=null;h.details=null;h.bill=bill;h.plan=[];
     $('#receipt-body').scrollTop=0;
     $('#receipt-body').innerHTML=loading('正在读取任务…');
-    receiptList();fetchDetails(id);
+    receiptList();
+    const epoch=ui.epoch;
+    await fetchDetails(id);
+    if(inspectCache&&epoch===ui.epoch&&h.run===id&&h.details?.row.run_id===id){
+      if($('#plan'))await showPlan();
+      else toast('此任务当前没有可检查的缓存。');
+    }
   },
   refreshHistory(){return historyPage.mode==='activity'?loadActivity(true):refreshBook()},
   reloadOne(){fetchDetails(historyPage.run)},
@@ -408,14 +475,47 @@ Object.assign(actions,{
   },
 });
 
-const vault={entries:[]};
+function cacheSearch(){
+  return `<div class="cache-search">
+    <button type="button" id="cache-finder" class="btn primary" data-do="findCaches">${icon('search',16)}查找任务缓存</button>
+    <div id="cache-results" role="status"></div></div>`;
+}
+async function findCaches(){
+  const box=$('#cache-results'),button=$('#cache-finder');
+  if(!box||!button||button.disabled)return;
+  button.disabled=true;
+  box.innerHTML=loading('正在查找最近的本地账单…');
+  try{
+    const report=await request('history');
+    if(!box.isConnected)return;
+    // Only cached *hints* from completed command receipts. Eligibility is
+    // checked afresh by plan and again by the original confirmation flow.
+    const candidates=report.rows.filter(r=>r.source==='command'&&r.recoverable_count>0&&!r.holds?.length&&!activeRow(r));
+    const scope=report.rows.length?`最近 ${num(report.rows.length)} 条可读记录`:'本机可读记录';
+    const note=report.invalid?`<p class="notice">${num(report.invalid)} 条记录未能读取，已跳过。</p>`:'';
+    button.classList.remove('primary');
+    button.innerHTML=icon('refresh',16)+'重新查找';
+    if(!candidates.length){
+      box.innerHTML=`<div class="none-found"><h3>${scope}中没找到任务缓存</h3>
+        <p>只有通过「启动追踪」运行的程序，在专用临时目录留下符合条件的缓存，才会出现在这里。自动登记的会话和内存示例不会产生这类记录。</p>
+        ${action('launch','启动追踪','plus','tight')}</div>${note}`;
+      return;
+    }
+    box.innerHTML=`<div class="cache-matches"><p>找到 ${num(candidates.length)} 条缓存记录，检查不会移动文件。</p>${note}
+      ${candidates.map(r=>`<div class="split"><div><b class="ellipsis">${esc(r.label)}</b>
+        <small>${dateText(r.started_at)} · ${num(r.recoverable_count)} 处待核对 · ${esc(r.run_id.slice(0,8))}</small></div>
+        ${action('inspectCache','检查缓存','right','tight',r.run_id)}</div>`).join('')}</div>`;
+  }catch(err){if(box.isConnected)box.innerHTML=`<p class="notice">${esc(err.message)}</p>`}
+  finally{button.disabled=false}
+}
+const vault={entries:[],revision:0};
 async function readVault(){
-  const epoch=ui.epoch;
+  const epoch=ui.epoch,revision=++vault.revision;
   heading('隔离与恢复','',btn('refreshVault','重新核对','refresh','plain'));
   $('#body').innerHTML=loading('正在核对隔离记录…');
   try{
     const answer=await request('vault');
-    if(ui.epoch!==epoch)return;
+    if(ui.epoch!==epoch||revision!==vault.revision)return;
     const entries=answer.entries;
     vault.entries=entries;
     const header=answer.uncertain?`<p class="notice">${num(answer.uncertain)} 项无法核验，已保留原样。</p>`:'';
@@ -424,12 +524,12 @@ async function readVault(){
     }
     if(!entries.length){
       $('#body').innerHTML=`<section class="vault-home">${header}
-        <div class="panel">${empty('vault','隔离区是空的','先把确认不用的缓存移到同一块磁盘上的隔离区。测试正常后，再决定是否放进回收站。',action('nav','查看任务账单','history','primary','history'))}
-        <div class="steps">${[
-          ['启动追踪','选择工作目录，运行构建或测试。'],
-          ['检查缓存','在账单里检查可隔离的 Vite 或 Prisma 缓存。'],
-          ['恢复或回收','需要时恢复原位，确认不用后再移入回收站。']
-        ].map(([t,p],i)=>`<div><span>${i+1}</span><h3>${t}</h3><p>${p}</p></div>`).join('')}</div>
+        <div class="panel vault-start">
+          <div class="empty-ico">${icon('vault',26)}</div>
+          <h2>还没有隔离的缓存</h2>
+          <p>不确定缓存能不能删？可以先移到这里，测试项目后再决定。<br>只支持通过检查的 Vite 和 Prisma 缓存，隔离后仍占磁盘空间。</p>
+          ${cacheSearch()}
+          <div class="vault-links">${action('about','如何隔离和恢复？','info','plain tight')}${action('nav','去磁盘空间找大文件','disk','plain tight','disk')}</div>
         </div></section>`;
       return;
     }
@@ -439,8 +539,8 @@ async function readVault(){
         <div><div class="inline"><span class="tag">${esc(r.kind)}</span><b>${size(r.bytes)}</b></div>
           <p class="selectable">${esc(r.path)}</p><button class="task-ref" data-do="openReceipt" data-id="${esc(r.run)}">查看任务 ${esc(r.run.slice(0,8))} ${icon('right',12)}</button></div>
         <div class="inline">${action('restore','原地恢复','restore','',i)}${action('discard','移入回收站','trash','plain risky',i)}</div></div>`).join('')}</div>
-      </section>`;
-  }catch(err){if(ui.epoch===epoch)$('#body').innerHTML=empty('alert','无法核对隔离记录',err.message,action('refreshVault','重试','refresh'))}
+      ${cacheSearch()}</section>`;
+  }catch(err){if(ui.epoch===epoch&&revision===vault.revision)$('#body').innerHTML=empty('alert','无法核对隔离记录',err.message,action('refreshVault','重试','refresh'))}
 }
 views.vault={enter:readVault,leave(){vault.entries=[]}};
 const vaultOp=(kind,i)=>{
@@ -448,7 +548,8 @@ const vaultOp=(kind,i)=>{
   if(entry)return reviewAction({kind,run:entry.run,token:entry.token},readVault);
 };
 Object.assign(actions,{
-  refreshVault:readVault,
+  refreshVault:readVault,findCaches,
+  inspectCache(run){openPage('history',{run,inspectCache:true})},
   openReceipt(run){openPage('history',{run,bill:true})},
   restore:i=>vaultOp('restore',i),
   discard:i=>vaultOp('discard',i)

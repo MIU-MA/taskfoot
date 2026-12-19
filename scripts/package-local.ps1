@@ -35,8 +35,9 @@ function Copy-TaskFootPackageFile([string]$From, [string]$Relative) {
 foreach ($file in 'taskfoot.exe','taskfoot-gui.exe','examples\demo.exe','examples\bench_desktop.exe','examples\taskfoot_probe.exe') {
     Copy-TaskFootPackageFile "$release\$file" ([IO.Path]::GetFileName($file))
 }
-$docs = @("v$version.md", 'memory-v0.347.csv', 'memory-v0.347.svg',
+$docs = @("v$version.md", 'v0.347.md', 'memory-v0.347.csv', 'memory-v0.347.svg',
     'v0.346.md', 'v0.345.md', 'v0.344.md', 'v0.343.md', 'v0.342.md', 'v0.341.md', 'v0.340.md',
+    'workbench-welcome.png', 'workbench-guide.png', 'workbench-tour.png', 'workbench-session.png', 'workbench-cache.png',
     'workbench-home.png','workbench-help.png','workbench-start.png','workbench-sample-bill.png',
     'workbench-history.png','workbench-disk.png','workbench-overview.png','workbench-sun.png',
     'workbench-timeline.png','workbench-compact.png','workbench-search.png','workbench-live.png')

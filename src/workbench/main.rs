@@ -69,6 +69,8 @@ fn resource(request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         (true, "/timeline.js") => Some(("text/javascript", include_str!("ui/timeline.js"))),
         (true, "/palette.js") => Some(("text/javascript", include_str!("ui/palette.js"))),
         (true, "/mini.js") => Some(("text/javascript", include_str!("ui/mini.js"))),
+        (true, "/guide.css") => Some(("text/css", include_str!("ui/guide.css"))),
+        (true, "/guide.js") => Some(("text/javascript", include_str!("ui/guide.js"))),
         (true, "/app.js") => Some(("text/javascript", include_str!("ui/app.js"))),
         _ => None,
     };
@@ -120,7 +122,7 @@ fn startup(args: &[OsString]) -> Option<Value> {
         state["softwareTest"] = json!(true);
     }
     match args {
-        [] => state["lite"] = json!(cfg!(windows)),
+        [] => {}
         [flag] if flag == "--full" => {}
         #[cfg(windows)]
         [flag] if flag == "--lite" => state["lite"] = json!(true),
@@ -315,11 +317,11 @@ fn shell(state: Value) -> Result<(), Box<dyn std::error::Error>> {
                     Err(_) => state["lite"] = json!(false),
                 }
             }
-            // Failure to start the optional view must leave the read-only
+            // Failure to start the workbench must leave the read-only
             // monitor usable. Do not replay a launch or a pending operation.
             let fallback = home_after_error(&state);
             let can_return = state["check"] != true && state["web_error"] != true;
-            window.set_title("TaskFoot · 正在打开完整工作台");
+            window.set_title("TaskFoot · 正在打开工作台");
             match workspace(&mut events, &window, state) {
                 Ok(Some(next)) => state = next,
                 Ok(None) => return Ok(()),
@@ -339,7 +341,7 @@ type WebResult = Result<(), Box<dyn std::error::Error>>;
 
 #[cfg(windows)]
 fn home_after_error(state: &Value) -> Value {
-    let mut home = startup(&[]).unwrap();
+    let mut home = startup(&["--lite".into()]).unwrap();
     home["theme"] = state["theme"].clone();
     home["tray"] = state["tray"].clone();
     home["web_error"] = json!(true);
@@ -540,7 +542,11 @@ fn workspace(
                             && !actions.busy()
                             && !books.busy() =>
                     {
-                        *switch = Some(standby::fresh(theme));
+                        let mut parked = standby::fresh(theme);
+                        if state["legacyHome"] == true {
+                            parked["legacyHome"] = json!(true);
+                        }
+                        *switch = Some(parked);
                         tray.detach();
                         *flow = ControlFlow::Exit;
                         return;
@@ -661,7 +667,7 @@ fn workspace(
                         ..
                     },
                 ..
-            } => post(&web, json!({"event":"light_home"})),
+            } if state["legacyHome"] == true => post(&web, json!({"event":"light_home"})),
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
@@ -807,11 +813,11 @@ fn workspace(
                         Ok(Value::Null)
                     }
                     #[cfg(windows)]
-                    "home" if !tray.compact() && !suspended => {
+                    "home" if state["legacyHome"] == true && !tray.compact() && !suspended => {
                         if actions.busy() || books.busy() {
                             Err("当前操作还在进行，请稍后返回轻量首页".into())
                         } else {
-                            let mut start = startup(&[]).unwrap();
+                            let mut start = startup(&["--lite".into()]).unwrap();
                             if matches!(data.as_str(), Some("light" | "dark" | "auto")) {
                                 start["theme"] = data;
                             }

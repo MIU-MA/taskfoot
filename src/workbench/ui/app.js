@@ -10,14 +10,10 @@ function setTheme(name) {
 themePreference.addEventListener('change',()=>{if(ui.theme==='auto')setTheme('auto')});
 const names={live:'实时总览',disk:'磁盘空间',history:'任务账单',vault:'隔离与恢复'};
 $('nav').innerHTML=Object.entries(names).map(([id,name])=>`<button data-do="nav" data-id="${id}" aria-label="${name}" title="${name}">${icon(id,19)}<span>${name}</span></button>`).join('');
-$('#about').innerHTML=`${icon('info',15)}${boot.softwareTest?'绘制测试':'使用帮助'}<span>v${esc(boot.version)}</span>`;
-$('#about').title='使用帮助';
+$('#about').innerHTML=`${icon('info',15)}使用指南<span>v${esc(boot.version)}</span>`;
+$('#about').title='使用指南 · F1';
 setTheme(boot.theme);
-if(boot.platform==='windows'){
-  $('#lite-home').hidden=false;
-  $('#lite-home').innerHTML=`${icon('home',15)}<span>轻量首页</span><kbd>F6</kbd>`;
-  if(boot.tray)request('tray').then(showTray).catch(fail);
-}
+if(boot.platform==='windows'&&boot.tray)request('tray').then(showTray).catch(fail);
 
 // Only the initial, unchanged overview has no user state to restore. A
 // round trip to another page can leave navigation, selections or drafts.
@@ -40,7 +36,7 @@ window.taskfootEvent = msg=>{
       ui.graphicsFailed=true;
       $('#about').title='图形进程曾意外退出，查看说明';
       if(!ui.compact&&!ui.suspended&&!document.querySelector('dialog[open],#toast.visible')){
-        toast('图形进程意外退出。若持续闪屏，按 F6 返回轻量首页。',true);
+        toast('图形进程意外退出。按 F1 查看处理建议。',true);
       }
       return;
     }
@@ -102,7 +98,7 @@ document.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!e.isComposing){
     e.preventDefault();actions.palette();return;
   }
-  if(e.key==='F6'&&boot.platform==='windows'){e.preventDefault();if(!e.repeat)actions.liteHome().catch(fail);return}
+  if(e.key==='F6'&&boot.legacyHome){e.preventDefault();if(!e.repeat)actions.liteHome().catch(fail);return}
   if(e.key==='F1'){e.preventDefault();actions.about();return}
   if(e.key==='Escape'&&disk.job){e.preventDefault();actions.stopScan();return}
   if((e.ctrlKey||e.metaKey)&&ui.page==='disk'){
@@ -120,6 +116,7 @@ document.addEventListener('keydown',e=>{
 });
 const dialog=$('#modal');
 const examplePlans=new WeakMap();
+let switchingHome=false;
 dialog.addEventListener('cancel',e=>{if(dialog.dataset.busy)e.preventDefault()});
 dialog.addEventListener('close',()=>finishModal(dialog));
 Object.assign(actions,{
@@ -127,38 +124,31 @@ Object.assign(actions,{
   nav(name){if(name!==ui.page)openPage(name)},
   theme:setTheme,
   async liteHome(){
-    if(boot.platform!=='windows'||ui.compact||ui.suspended||document.querySelector('dialog[open]'))return;
+    if(!boot.legacyHome||switchingHome||ui.compact||ui.suspended||document.querySelector('dialog[open]'))return;
     if(disk.job)return toast('正在盘点，完成或停止后再回首页');
     if(disk.basket.length)return toast('请先处理或清空磁盘页的已选清单。清空只会取消勾选。');
-    if($('#lite-home').disabled)return;
-    $('#lite-home').disabled=true;
+    switchingHome=true;
     try{await request('home',ui.theme)}
-    finally{$('#lite-home').disabled=false}
+    finally{switchingHome=false}
   },
   close(){if(!dialog.dataset.busy)dialog.close()},
-  about(){
-    modal('开始使用 TaskFoot',`
-      <div class="form">
-        ${boot.softwareTest?'<p class="notice">软件绘制测试版 · 已请求关闭本窗口的硬件加速。运行时可能忽略此请求，CPU 用量和流畅度也可能变化。</p>':''}
-        ${ui.graphicsFailed?'<p class="notice">本窗口的图形进程曾意外退出。最小化时将保留页面，避免反复加载。任务不会重跑。若画面仍闪烁，请关闭帮助后按 F6 返回轻量首页。</p>':''}
-        <p class="prose"><b>看内存</b>　总览只显示常见开发工具与浏览器。点开同名进程，查看单个进程的驻留内存与 CPU。一次上涨不能证明泄漏。${boot.platform==='windows'?'初始总览最小化一分钟后可释放视图，重新打开时从头采样。':''}</p>
-        <p class="prose"><b>找大文件</b>　把文件夹拖进窗口，或从磁盘空间选择起点。点击文件夹色块进入目录，用放大镜定位原件。</p>
-        <p class="prose"><b>追踪一次任务</b>　点击启动追踪，选择工作目录并输入程序。查看账单时，专用临时目录与工作区分开计量。</p>
-        <p class="prose"><b>保留恢复机会</b>　${boot.platform==='windows'?'通过检查的任务缓存可以先隔离，再原地恢复。':'此平台不支持 Windows 缓存隔离。'}${boot.platform==='windows'?'受保护项可以点锁查看理由。移入回收站后，请在系统中还原。':'磁盘空间页仅供查看。'}</p>
-        <div class="hint">版本 ${esc(boot.version)}　·　${esc(boot.platform)}　·　数据保存在本机<br>Ctrl + K 快速查找，Ctrl + 1–4 切换页面，Ctrl + F 搜索。磁盘页按 Ctrl + H 隐藏根路径，Ctrl + O 选择目录。分享前请检查其他名称和弹窗。</div>
-      </div>`);
+  about(){if(!document.querySelector('dialog[open]'))openGuide(ui.page)},
+  async tryExample(){
+    if(boot.platform!=='windows'||document.querySelector('dialog[open]'))return;
+    actions.launch();
+    return actions.fillExample();
   },
   launch(){
     const root=boot.cwd||'';
     const windows=boot.platform==='windows';
     modal('追踪一次任务',`<form class="form" id="launch-form" autocomplete="off">
       <section class="form" id="launch-editor">
-      ${windows?`<div class="inline">${action('fillExample','填入示例','play','tight')}<span class="hint">首次使用？用内置程序体验一次，约 10 秒。</span></div>`:''}
+      ${windows?`<div class="inline">${action('fillExample','预览内存示例','play','tight')}<span class="hint">约 10 秒，无需填写命令</span></div>`:''}
       <label class="field">工作目录<span class="inline"><input name="cwd" required spellcheck="false" value="${esc(root)}">${action('browseCwd','选文件夹','folder')}</span></label>
       <label class="field">要运行的程序和参数<span class="inline"><input name="command" required autofocus spellcheck="false" maxlength="12000" class="mono" placeholder="${windows?'例如 node.exe demo.js':'例如 python3 demo.py'}">${windows?action('browseProgram','选程序','folder'):''}</span></label>
       <div class="form-row"><label class="field">任务名<input name="label" placeholder="选填，方便以后查找" maxlength="80"></label>
       <label class="field">${boot.platform==='windows'?'退出后观察':'结束后等待'}<select name="watch">${[2,5,10,30,60,120,300,600].map(n=>`<option value="${n}" ${n===10?'selected':''}>${n>=60?n/60+' 分钟':n+' 秒'}</option>`).join('')}</select></label></div>
-      <p class="hint">仅运行你信任且无需交互的程序。脚本需写明解释器，含空格的路径用双引号包住。没有终端，关窗或返回首页后仍会继续。</p>
+      <p class="hint">仅运行你信任且无需交互的程序。脚本需写明解释器，含空格的路径用双引号包住。程序在后台运行，关窗后仍会继续。</p>
       </section>
       ${windows?`<section id="example-plan" tabindex="-1" hidden>
         <div class="plan-card">
@@ -181,7 +171,7 @@ Object.assign(actions,{
     if(example)form.elements.command.oninput=()=>{example.disabled=!!form.elements.command.value.trim()};
     form.onsubmit=async e=>{
       e.preventDefault();
-      if(dialog.dataset.busy)return;
+      if(dialog.dataset.busy||form.dataset.loading)return;
       const data=Object.fromEntries(new FormData(form)),plan=examplePlans.get(form);
       if(plan&&Object.entries(plan.approved).some(([key,value])=>data[key]!==value)){
         actions.showExampleDetails();
@@ -216,9 +206,21 @@ Object.assign(actions,{
   },
   async fillExample(){
     const form=$('#launch-form');
-    if(!form||form.elements.command.value.trim()||dialog.dataset.busy)return;
-    const demo=await request('example');
-    if(!form?.isConnected||!demo||form.elements.command.value.trim())return;
+    if(!form||form.elements.command.value.trim()||dialog.dataset.busy||form.dataset.loading)return;
+    const submit=$('[type=submit]',form);
+    form.dataset.loading='1';
+    submit.disabled=true;
+    let demo;
+    try{demo=await request('example')}
+    catch(err){
+      if(dialog.open&&form.isConnected){
+        const error=$('.dialog-error',form);
+        error.textContent=err.message;
+        error.hidden=false;
+      }
+      return;
+    }finally{delete form.dataset.loading;submit.disabled=false}
+    if(!dialog.open||!form.isConnected||!demo||form.elements.command.value.trim())return;
     const before=Object.fromEntries(new FormData(form));
     form.elements.command.value=demo;
     form.elements.command.dispatchEvent(new Event('input'));

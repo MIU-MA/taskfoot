@@ -1,0 +1,76 @@
+/* Keep the first step visible without covering a working screen. */
+#about{color:var(--accent)}
+#about:hover{background:var(--selected)}
+.welcome{display:flex;align-items:center;gap:9px;margin:14px 0 0;padding:9px 10px 9px 16px;border-radius:10px;background:color-mix(in srgb,var(--soft) 60%,var(--panel));font-size:13px}
+.welcome>.icon,.welcome b,.welcome .btn:not(.square){color:var(--accent)}
+.welcome>span{color:var(--muted)}
+.welcome .inline{margin-left:auto;gap:4px}
+.welcome .btn:not(.plain){border-color:transparent}
+.welcome+#live-tools{margin-top:14px}
+dialog.guide{width:min(560px,92vw);padding:20px 24px}
+.guide .modal-top{margin-bottom:12px}
+.guide-tabs{display:flex;justify-content:stretch;background:var(--field);padding:4px}
+.guide-tabs button{flex:1;padding:8px}
+.guide-tabs button[aria-pressed=true]{background:var(--panel);box-shadow:0 1px 4px #121c2810}
+.guide-art{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:16px 0;color:var(--accent);background:color-mix(in srgb,var(--soft) 65%,var(--panel));border-radius:10px;padding:12px 19px}
+.guide-art h3{font-size:17px}
+.guide-art svg{width:114px}
+.guide ol{list-style:none;counter-reset:step;display:grid;gap:11px;padding:0;margin:0}
+.guide li{counter-increment:step;display:grid;grid-template-columns:23px 1fr;gap:11px;line-height:1.65;font-size:13px}
+.guide li:before{content:counter(step);font-weight:600;display:grid;place-items:center;color:var(--accent);background:var(--soft);width:22px;height:22px;border-radius:50%;font-size:12px}
+.guide .modal-actions{margin-top:18px}
+.guide-keys{border-top:1px solid var(--hair);margin-top:18px;padding-top:12px;font-size:12px;color:var(--muted)}
+.guide-keys summary{cursor:pointer;width:max-content}
+.guide-keys p,.guide .notice{margin-top:8px}
+
+/* Session records have no program samples. Keep totals next to the folders. */
+#book-filter .tabs button{padding-inline:6px}
+.session-folders .prose{max-width:none;margin:9px 0 14px}
+.session-row,.session-row>span{display:flex;align-items:center;gap:9px;font-size:13px}
+.session-row{padding:11px 0;border-top:1px solid var(--hair)}
+.session-row:last-child{padding-bottom:0}
+.session-row>span{margin-right:auto}
+.session-row b{font-weight:500}
+.session-row .btn{flex-direction:row-reverse;color:var(--accent);gap:3px;padding-right:0}
+.session-next{display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center;background:color-mix(in srgb,var(--soft) 52%,var(--panel));border-radius:var(--r);padding:16px 19px}
+.session-next>span{align-self:start;color:var(--accent);padding-top:2px}
+.session-next h3{font-size:14px}
+.session-next p,.cache-search p,.vault-start>p{color:var(--muted);line-height:1.75;font-size:13px}
+.session-next p{margin-top:4px}
+.session-next .btn{color:var(--accent);border-color:transparent}
+.vault-start{width:min(100%,670px);margin:clamp(0px,4vh,46px) auto 0;text-align:center;padding:36px 32px 16px}
+.vault-start .empty-ico{display:inline-flex;margin-bottom:16px}
+.vault-start h2{font-size:19px}
+.vault-start>p{margin:10px 0 22px}
+.vault-links{border-top:1px solid var(--hair);padding-top:13px;margin-top:28px;display:flex;align-items:center;justify-content:center;gap:16px}
+.vault-links .btn{color:var(--accent)}
+.cache-search{text-align:center}
+#cache-results:not(:empty){margin:18px auto 0;text-align:left}
+#cache-results .loading{padding:12px}
+.none-found{background:var(--field);border-radius:9px;padding:16px}
+.none-found h3{font-size:14px}
+.none-found p{margin:6px 0 10px}
+.cache-matches>.split{padding:12px 0;border-top:1px solid var(--hair)}
+.cache-matches p{margin-bottom:12px}
+.cache-matches small,.cache-matches b{display:block}
+.cache-matches small{margin-top:3px}
+@media(max-width:1120px){
+  .session-next{grid-template-columns:auto 1fr;gap:8px;padding:12px 14px}
+  .session-next button{grid-column:2;justify-self:start}
+  .welcome>span{display:none}
+}
+@media(max-height:660px){
+  .guide-art{padding-block:8px;margin:10px 0}
+  .guide ol{gap:7px}
+  .guide .modal-actions,.guide-keys{margin-top:12px}
+  .vault-start{margin-top:0;padding:20px 24px 12px}
+  .vault-links{margin-top:18px}
+}
+.guide .guided{margin-right:auto;color:var(--accent)}
+#walk{position:fixed;inset:0;padding:0;margin:0;border:0;max-width:none;max-height:none;height:100vh;width:100vw;overflow:hidden;background:none;border-radius:0;box-shadow:none;animation:none}
+#walk::backdrop{background:none;backdrop-filter:none}
+.walk-ring{position:absolute;pointer-events:none;border:2px solid var(--accent);border-radius:10px;box-shadow:0 0 0 150vmax #060e1d85}
+.walk-card{position:absolute;width:min(330px,90vw);box-shadow:0 13px 48px #05091524;padding:12px 18px 17px}
+.walk-card small{font-weight:600;color:var(--accent)}
+.walk-card h3{margin:4px 0 6px}
+.walk-card .modal-actions{margin-top:14px}

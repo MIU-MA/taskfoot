@@ -68,7 +68,8 @@ function launchEntries(rows,processes){
   for(const [key,label] of Object.entries(themeNames)){
     add(quick,`${label}主题`,key==='dark'?'moon':key==='light'?'sun':'auto',key+' 颜色 外观 theme',key===ui.theme?'当前外观':'切换外观',()=>setTheme(key));
   }
-  add(quick,'使用帮助','info','help 指南','F1',()=>actions.about());
+  if(boot.platform==='windows')add(quick,'预览内存示例','play','demo 体验 示例 入门','约 10 秒',()=>actions.tryExample());
+  add(quick,'使用指南','info','help 帮助 入门','F1',()=>actions.about());
   for(const row of rows){
     add('任务账单',row.label,'history',`${row.run_id} ${shortSource(row)} ${statusRow(row)}`,
       `${shortSource(row)} · ${dateText(row.started_at)}`,()=>openPage('history',{run:row.run_id}));

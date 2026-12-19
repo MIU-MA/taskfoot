@@ -168,12 +168,6 @@
 .plan-entry{border-top:1px solid var(--hair);padding-top:12px}
 .plan-entry span{font-size:13px}
 .vault-home{display:grid;gap:16px}
-.steps{display:grid;grid-template-columns:repeat(3,1fr);padding:28px 22px 34px;border-top:1px solid var(--line)}
-.steps>div{padding:0 clamp(12px,2vw,34px)}
-.steps>div+div{border-left:1px solid var(--line)}
-.steps span{display:inline-grid;place-items:center;width:25px;height:25px;color:var(--accent);border-radius:50%;background:var(--soft);font-weight:600;font-size:13px;margin-bottom:10px}
-.steps h3{margin-bottom:6px;font-size:14px}
-.steps p{font-size:13px;color:var(--muted);line-height:1.7}
 .vault-top{padding:19px 22px;display:flex;align-items:center;gap:14px}
 .vault-top .empty-ico{margin:0;border-radius:11px}
 .vault-item{padding:20px 22px;display:flex;align-items:center;justify-content:space-between;gap:20px}

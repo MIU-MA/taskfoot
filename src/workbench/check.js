@@ -31,6 +31,28 @@
         await request('capture',label);
         stage('after '+label);
       };
+      const walkPage=async(label,steps,shotAt=0)=>{
+        const epoch=ui.epoch,running=ui.running.size;
+        actions.about();
+        if($('#guide-topic')?.dataset.topic!==ui.page)throw new Error('wrong contextual guide '+label);
+        $('[data-do=guideGo][data-id=tour]').click();
+        await wait(()=>$('#walk')?.open,'open '+label+' tour');
+        for(let step=1;step<=steps;step++){
+          await wait(()=>$('.walk-card small')?.textContent.includes(step+' / '+steps),label+' tour '+step);
+          const card=$('.walk-card').getBoundingClientRect(),ring=$('.walk-ring').getBoundingClientRect();
+          if(card.left<0||card.right>innerWidth||card.top<0||card.bottom>innerHeight||ring.bottom<0||ring.top>innerHeight||
+             card.bottom>ring.top&&card.top<ring.bottom)throw new Error('obscured guide '+label+' '+step);
+          if(step===shotAt)await shot('tour-'+label);
+          if(step===2){
+            $('[data-prev]').click();
+            if(!$('.walk-card small').textContent.includes('1 / '+steps))throw new Error('previous step');
+            $('[data-next]').click();
+          }
+          $('[data-next]').click();
+        }
+        await wait(()=>!$('#walk'),'release '+label+' tour');
+        if(ui.epoch!==epoch||ui.running.size!==running||dialog.open)throw new Error('tour activated a task');
+      };
       await wait(()=>live.data,'native sample');
       await wait(()=>live.data?.cpu!=null||live.data?.cores>64&&live.samples.length>1,'second CPU sample');
       result.count=live.data.count;
@@ -79,11 +101,11 @@
       const type=value=>{const field=$('#find-all');field.value=value;field.dispatchEvent(new Event('input'))};
       if(boot.suite==='starter'){
         const form=$('#launch-form');
-        if(!form||!dialog.open||ui.running.size||!$('[data-do=browseProgram]',form)||$('#lite-home').hidden)throw new Error('intro shortcuts');
+        if(!form||!dialog.open||ui.running.size||!$('[data-do=browseProgram]',form)||$('#lite-home'))throw new Error('intro shortcuts');
         const input=form.elements,preview=$('#example-plan',form),editor=$('#launch-editor',form);
         if(input.command.value||!preview?.hidden||editor.hidden)throw new Error('unexpected default command');
         await actions.liteHome();
-        if(!dialog.open||$('#lite-home').disabled)throw new Error('left an open form');
+        if(!dialog.open||switchingHome)throw new Error('left an open form');
         const fill=async()=>{
           $('[data-do=fillExample]',form).click();
           await wait(()=>!preview.hidden&&editor.hidden,'example plan, no typed arguments required');
@@ -132,6 +154,10 @@
         await shot('first-bill');
       }
       if(boot.suite==='history'){
+        $('#welcome [data-do=about]').click();
+        await wait(()=>$('#guide-topic')?.dataset.topic==='live','guide opens from overview');
+        await shot('guide');
+        actions.close();
         hotkey();
         await wait(()=>finder.open&&document.activeElement===$('#find-all'),'keyboard launcher');
         key('ArrowDown');
@@ -177,9 +203,15 @@
       }
       if(boot.suite==='history'){
         openPage('vault');
-        await wait(()=>$('.steps'),'vault guide');
+        await wait(()=>$('.vault-start'),'vault guide');
         await shot('vault');
-        actions.launch();
+        await walkPage('vault',2);
+        if($('#cache-results').textContent)throw new Error('tour searched without input');
+        $('#cache-finder').click();
+        await wait(()=>$('.none-found'),'empty cache search has a next step');
+        if($('[data-do=hold]')||$('[data-do=inspectCache]')||ui.running.size)throw new Error('unsafe empty cache search');
+        $('.none-found [data-do=launch]').click();
+        await wait(()=>$('#launch-form'),'launch from no cache results');
         const form=$('#launch-form');
         const probe='"'+boot.cwd+'\\sample probe.exe"';
         form.elements.command.value=probe+' --file "中文 样本.bin" 2097152 --work-file work.bin 1048576 --resource-case growth --sleep-ms 2800';
@@ -291,6 +323,43 @@
         await wait(()=>$('#check-result')?.textContent.includes(expected),'first report versus current directory');
         actions.billFilter('abnormal');
         if(!$('.receipt'))throw new Error('anomaly filter');
+        const row={source:'codex',label:'Codex',run_id:'7d2a2746-8741-4b8d-834c-ee0d9922b429',outcome:'interrupted',
+          started_at:'2026-12-15T01:00:00Z',codex_turns:true,temp:null,work:null};
+        const command=historyPage.details;
+        historyPage.details={row,resources:{current:null},notes:['只记录会话目录']};
+        historyPage.run=row.run_id;
+        historyPage.list=[row,{...row,label:'Orca',source:'orca',outcome:'unfinished',run_id:'6aec36d2-7312-4e50-b497-9fab03d52cda'},command.row];
+        historyPage.filter='all';
+        historyPage.report={found:3,rows:historyPage.list};
+        renderNav();renderDetails();
+        if(!$('.session-folders')||$('.values')||$('#plot')||historyPage.observer||/—|未知|峰值提交/.test($('#receipt-body').textContent)||
+            !$('.session-row').textContent.includes('未记录'))throw new Error('misleading session metrics');
+        await shot('session');
+        await walkPage('session',3,2);
+        $('.session-next [data-do=tryExample]').click();
+        await wait(()=>dialog.open&&$('#example-plan')&&!$('#example-plan').hidden,'session offers preview without launching');
+        if(ui.running.size)throw new Error('session launched example');
+        actions.close();
+        row.work={complete:true,logical_bytes:0};
+        row.temp={complete:false,logical_bytes:3};
+        renderDetails();
+        if(!$('.session-folders').textContent.includes('0 B')||!$('.session-folders').textContent.includes('统计不完整'))throw new Error('empty vs partial session');
+        for(const [data,expected] of [
+          [{logical_bytes:0,temp_bytes:0,work_bytes:0},'0 B'],
+          [{logical_bytes:1024,shared:true},'已合并'],
+          [{logical_bytes:null,warnings:['incomplete_scan']},'无法测量'],
+          [{logical_bytes:null,warnings:['identity_changed']},'无法核对目录']
+        ]){
+          historyPage.details.resources.current=data;renderDetails();
+          if(!$('.session-folders').textContent.includes(expected))throw new Error('session reading '+expected);
+        }
+        historyPage.list=historyPage.list.slice(0,2);
+        actions.billFilter('command');
+        if(!$('#receipt-body .empty [data-do=tryExample]')||$('#plot'))throw new Error('sessions lack an example entry');
+        result.checks.push('program filter with only session records');
+        historyPage.list.push(command.row);
+        actions.billFilter('command');
+        await wait(()=>historyPage.run===id&&$('#plot .series')&&$$('.receipt').length===1,'program filter returns to real plot');
         actions.taskPath('temp');
         await wait(()=>ui.page==='disk'&&disk.view&&disk.view.logical>=12*1048576,'confirmed task directory');
         if(!disk.view.rows.every(r=>r.block))throw new Error('task data selectable');
@@ -311,7 +380,15 @@
         await wait(()=>ui.page==='history'&&historyPage.run,'launch synthetic dependency');
         const run=historyPage.run;
         await wait(()=>!ui.running.has(run)&&!!$('#plan'),'recoverable receipt');
-        await actions.plan();
+        openPage('vault');
+        await wait(()=>$('#cache-finder'),'vault with candidate waiting');
+        $('#cache-finder').click();
+        await wait(()=>$('[data-do=inspectCache]')?.dataset.id===run,'only the synthetic command is a cache candidate');
+        await shot('cache-search');
+        if(dialog.open||(await request('vault')).entries.length)throw new Error('finder moved files');
+        $('[data-do=inspectCache]').click();
+        await wait(()=>historyPage.run===run&&$('#plan .plan-entry'),'read-only cache check from vault');
+        if(dialog.open||(await request('vault')).entries.length)throw new Error('checking moved files');
         if(historyPage.plan[0]?.state!=='eligible')throw new Error('missing eligible entry '+historyPage.plan[0]?.state);
         const consent=()=>{
           if(!$('#approve')?.disabled)throw new Error('expected consent gate');
@@ -321,6 +398,7 @@
         await actions.hold(0);consent();
         await wait(()=>$('.vault-item')&&vault.entries[0]?.bytes===103,'same-volume quarantine');
         await shot('held');
+        await walkPage('held',3);
         await actions.discard(0);
         if(!$('#approve')?.disabled||!$('.hint.selectable').textContent.includes('held-'))throw new Error('discard preview');
         dialog.close();await pause(100);
@@ -328,7 +406,7 @@
         if(list.entries.length!==1)throw new Error('cancelled discard should retain cache');
         result.checks.push('discard cancelled');
         await actions.restore(0);consent();
-        await wait(()=>$('.steps')&&!vault.entries.length,'restore original cache');
+        await wait(()=>$('.vault-start')&&!vault.entries.length,'restore original cache');
         const checked=await request('verify',{run});
         if(!checked.comparable||checked.decrease_bytes!==0||checked.after_bytes!==132)throw new Error('cache retained size');
         result.checks.push('same bytes after restoration');
@@ -339,6 +417,7 @@
         if(await request('sample')!==null)throw new Error('sample active outside overview');
         result.checks.push('live polling gated off page');
         await shot('places');
+        if(boot.suite==='disk')await walkPage('places',2);
         const root=boot.suite==='cart'?disk.places.temp.replace(/\\$/,''):boot.cwd+'\\scratch';
         if(boot.suite==='cart'&&!root.endsWith('\\taskfoot-cart-'+boot.cwd.split('\\').pop()))throw new Error('missing synthetic cart directory');
         if(disk.places.temp.replace(/\\$/,'').toLowerCase()!==root.toLowerCase())throw new Error('test TEMP was not redirected');
@@ -346,6 +425,7 @@
         await wait(()=>$('#map rect'),'NTFS treemap');
         if(disk.view.rows.length<6) throw new Error('missing scan data');
         await shot('space');
+        if(boot.suite==='disk')await walkPage('space',3);
         if($('#crumbs').innerHTML.includes('\\')||!disk.hidden)throw new Error('address was not masked');
         result.checks.push('root path mask');
         const revision=disk.view.revision;
@@ -424,8 +504,8 @@
           actions.up();
           await wait(()=>disk.trail.length===1&&disk.basket.length===2,'keep selection on return');
           await actions.liteHome();
-          if($('#lite-home').disabled||disk.basket.length!==2)throw new Error('left with selections');
-          result.checks.push('home button keeps the basket');
+          if(switchingHome||disk.basket.length!==2)throw new Error('left with selections');
+          result.checks.push('home request keeps the basket');
           if(!checkbox('logs').checked||!checkbox('build.log').checked)throw new Error('lost mark');
           actions.viewMode('list');
           checkbox('scratch.tmp').click();
@@ -541,6 +621,31 @@
       }
       if(boot.suite==='live') {
         await request('resize');await shot('small');
+        if($('#lite-home')||boot.legacyHome||!$('#welcome'))throw new Error('unexpected home switch');
+        document.body.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'F6'}));
+        if(switchingHome)throw new Error('F6 switched the default overview');
+        $('#welcome [data-do=dismissWelcome]').click();
+        await wait(()=>!$('#welcome')&&!welcomeTip(),'dismissible starter tip');
+        document.body.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'F1'}));
+        await wait(()=>$('#guide-topic')?.dataset.topic==='live','F1 opens the relevant topic');
+        for(const id of ['disk','vault','history','live']){
+          $('[data-do=guideTopic][data-id='+id+']').click();
+          await wait(()=>$('#guide-topic')?.dataset.topic===id,'switch guide to '+id);
+          if($$('#guide-topic li').length!==3||dialog.scrollWidth>dialog.clientWidth+1||
+            $$('#guide-topic .btn').some(el=>el.getBoundingClientRect().bottom>dialog.getBoundingClientRect().bottom+1))throw new Error('small guide layout');
+        }
+        await shot('guide-small');
+        dialog.close();
+        await walkPage('live',3,2);
+        actions.about();
+        $('[data-do=guideGo][data-id=example]').click();
+        await wait(()=>dialog.open&&$('#example-plan')&&!$('#example-plan').hidden,'guide opens a preview only');
+        if(ui.running.size)throw new Error('guide started a command');
+        actions.close();
+        $('#about').click();
+        await wait(()=>$('#guide-topic'),'reopen guide after cancelling');
+        $('[data-do=guideGo][data-id=live]').click();
+        await wait(()=>!dialog.open&&document.activeElement===$('#live-search'),'focus real search without running');
         const epoch=ui.epoch, active=ui.running.size;
         actions.launch();
         const draft=$('#launch-form').elements.label;
@@ -575,7 +680,7 @@
   }
   async function measureNavigation(wait){
     // Only the embedded sample and the test runner's private scratch folder.
-    await wait(()=>$('.steps')&&pending.size===0,'settled on empty test vault');
+    await wait(()=>$('.vault-start')&&pending.size===0,'settled on empty test vault');
     const start=performance.now();
     openPage('disk',boot.cwd+'\\scratch');
     await wait(()=>disk.view?.rows?.length&&disk.observer&&!disk.job,'open synthetic disk view');
@@ -610,7 +715,7 @@
       const elapsed=performance.now()-started;
       actions.billMemory('working');actions.billMemory('private');
       openPage('vault');
-      await until(()=>$('.steps')&&!pending.size,'pending work after navigation');
+      await until(()=>$('.vault-start')&&!pending.size,'pending work after navigation');
       if(historyPage.observer||historyPage.details||historyPage.list.length||live.data||disk.observer)throw new Error('retained offscreen data');
       return elapsed;
     };

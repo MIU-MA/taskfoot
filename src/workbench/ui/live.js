@@ -362,6 +362,7 @@ views.live={
   enter(){
     heading('实时总览','<span id="live-status"></span>',`<span id="pause-slot"></span>${launchBtn()}`);
     $('#body').innerHTML=`<section id="metrics" class="panel metrics">${loading('正在读取本机用量')}</section>
+      ${welcomeTip()}
       <div class="toolbar" id="live-tools"></div>
       <section class="panel processes"><div class="proc cols" id="live-cols">
       <span>进程名称</span><span>分类</span><span title="只比较同一组实例，成员变化时重新采样">近 60 秒</span>

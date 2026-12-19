@@ -41,7 +41,12 @@ fn replies_keep_json_types_and_escape_labels() {
 fn switches_resolve_to_the_expected_page_only() {
     let parse = |args: &[&str]| startup(&args.iter().map(OsString::from).collect::<Vec<_>>());
     assert_eq!(parse(&[]).unwrap()["page"], "live");
-    assert_eq!(parse(&[]).unwrap()["lite"], cfg!(windows));
+    assert_eq!(parse(&[]), parse(&["--full"]));
+    for args in [&[][..], &["--dark"], &["--light"]] {
+        let state = parse(args).unwrap();
+        assert_ne!(state["lite"], true);
+        assert_ne!(state["legacyHome"], true);
+    }
     assert_ne!(parse(&["--dark", "--full"]).unwrap()["lite"], true);
     assert_eq!(parse(&["--lite"]).is_some(), cfg!(windows));
     assert!(parse(&["--lite", "--full"]).is_none());

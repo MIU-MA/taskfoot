@@ -1,5 +1,47 @@
 use super::*;
 
+#[test]
+fn truncated_home_listing_is_not_evidence_of_directory_replacement() {
+    use std::{fs, time::Duration};
+
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    disk::directory_id(&target).unwrap();
+    let root = target.join(Uuid::new_v4().to_string());
+    let paths = [root.clone(), root.join("tmp"), root.join("work")];
+    let ids = paths.each_ref().map(|path| {
+        fs::create_dir(path).unwrap();
+        disk::directory_id(path).unwrap()
+    });
+    let expired = Budget {
+        max_duration: Duration::ZERO,
+        ..Budget::default()
+    };
+    let limited = Budget {
+        max_entries: 1,
+        ..Budget::default()
+    };
+    let full = disk_sample(&root, ids, Budget::default(), None, None);
+    let timeout = disk_sample(&root, ids, expired, None, None);
+    let partial = disk_sample(&root, ids, limited, None, None);
+    let wrong_binding = [ids[0], ids[2], ids[1]];
+    let changed = disk_sample(&root, wrong_binding, expired, None, None);
+    for (path, id) in paths.iter().zip(ids).rev() {
+        assert_eq!(disk::directory_id(path).unwrap(), id);
+        fs::remove_dir(path).unwrap();
+    }
+
+    assert_eq!(full.logical_bytes, Some(0));
+    for (reading, reason) in [(timeout, "time_limit"), (partial, "entry_limit")] {
+        assert_eq!(reading.logical_bytes, None);
+        assert_eq!(reading.allocated_bytes, None);
+        assert!(reading.warnings.iter().any(|w| w == reason), "{reading:?}");
+        assert!(reading.warnings.iter().any(|w| w == "scan_limit"));
+        assert!(!reading.warnings.iter().any(|w| w == "identity_changed"));
+    }
+    assert_eq!(changed.logical_bytes, None);
+    assert_eq!(changed.warnings, ["identity_changed"]);
+}
+
 const M: u64 = 1 << 20;
 pub(super) fn trace(readings: &[u64]) -> Trace {
     Trace {

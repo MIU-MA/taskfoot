@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/base.css">
   <link rel="stylesheet" href="/pages.css">
   <link rel="stylesheet" href="/tools.css">
+  <link rel="stylesheet" href="/guide.css">
   <script src="/core.js" defer></script>
   <script src="/charts.js" defer></script>
   <script src="/live.js" defer></script>
@@ -17,6 +18,7 @@
   <script src="/timeline.js" defer></script>
   <script src="/palette.js" defer></script>
   <script src="/mini.js" defer></script>
+  <script src="/guide.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -29,10 +31,9 @@
     <button id="find-any" data-do="palette" title="快速查找 · Ctrl+K" aria-label="快速查找"></button>
     <nav aria-label="主导航"></nav>
     <footer>
-      <button id="lite-home" data-do="liteHome" title="回到轻量首页，关闭完整工作台并降低内存占用 · F6" aria-label="回到轻量首页" hidden></button>
       <button id="tray-toggle" aria-label="最小化到托盘" role="switch" data-do="toggleTray" hidden></button>
       <div id="themes" aria-label="外观"></div>
-      <button id="about" data-do="about"></button>
+      <button id="about" data-do="about" aria-label="使用指南" aria-keyshortcuts="F1"></button>
     </footer>
   </aside>
   <main>
