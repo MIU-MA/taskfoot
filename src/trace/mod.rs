@@ -231,7 +231,7 @@ pub struct Trace {
 impl Trace {
     fn valid(&self) -> bool {
         if !matches!(self.schema_version, 1 | TRACE_VERSION)
-            || !(2..=3600).contains(&self.watch_seconds)
+            || !(self.watch_seconds == 0 || (2..=3600).contains(&self.watch_seconds))
             || self.points.is_empty()
             || self.points.len() > MAX_POINTS
         {
@@ -244,7 +244,7 @@ impl Trace {
                 || (p.gap_before && (!self.coarsened || previous.is_none()))
                 || (!p.after_exit && p.offset_ms > self.root_elapsed_ms)
                 || (p.after_exit
-                    && (p.offset_ms < 2000
+                    && (p.offset_ms < if self.watch_seconds == 0 { 0 } else { 2000 }
                         || self.root_elapsed_ms.checked_add(p.offset_ms).is_none()))
                 || previous.is_some_and(|v| v >= (p.after_exit, p.offset_ms))
             {

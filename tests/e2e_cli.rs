@@ -411,7 +411,7 @@ fn a06_exit_seven_with_self_exiting_child() {
     let p = &r["process"];
     assert_eq!(p["exit_code"], 7);
     assert_eq!(p["coverage"], "job");
-    assert!(p["observed_after_ms"].as_u64().unwrap() >= 2000);
+    assert!(p["observed_after_ms"].as_u64().unwrap() < 2000);
     assert!(p["cpu_ms"].is_u64() && p["peak_commit_bytes"].as_u64().unwrap() > 0);
     assert_eq!(p["remaining"].as_array().unwrap().len(), 1);
     assert_eq!(p["remaining"][0]["name"], "合成 probe.exe");

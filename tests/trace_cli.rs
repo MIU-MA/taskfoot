@@ -96,7 +96,7 @@ fn concurrent_live_reads_are_isolated_and_superseded_by_immutable_reports() {
     let mut tasks = [3, 7].map(|mb| {
         let mut child = lab
             .command()
-            .args(["run", "--brief", "--label", "same", "--"])
+            .args(["run", "--brief", "--watch", "2", "--label", "same", "--"])
             .arg(&exe)
             .args([
                 "--file",
@@ -179,7 +179,6 @@ fn concurrent_live_reads_are_isolated_and_superseded_by_immutable_reports() {
 fn default_is_bounded_and_new_switches_are_strict() {
     let lab = Lab::new();
     for bad in [
-        "0",
         "1",
         "3601",
         "-2",
@@ -221,7 +220,7 @@ fn default_is_bounded_and_new_switches_are_strict() {
         7,
     );
     let x = lab.resource(&id, false, 0);
-    assert_eq!(x["trace"]["watch_seconds"], 2);
+    assert_eq!(x["trace"]["watch_seconds"], 0);
     assert_eq!(x["summary"]["post_samples"], 1);
     assert_eq!(x["summary"]["last_process_count"], 0);
     assert_eq!(x["summary"]["growing_at_end"], 0);

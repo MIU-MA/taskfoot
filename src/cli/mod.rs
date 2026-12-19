@@ -185,7 +185,8 @@ pub fn parse(mut args: Vec<OsString>) -> Option<(Action, bool)> {
                 "--watch" if options.watch.is_none() => {
                     let value = iter.next()?.into_string().ok()?;
                     let seconds = value.parse::<u64>().ok()?;
-                    if !value.bytes().all(|c| c.is_ascii_digit()) || !(2..=3600).contains(&seconds)
+                    if !value.bytes().all(|c| c.is_ascii_digit())
+                        || !(seconds == 0 || (2..=3600).contains(&seconds))
                     {
                         return None;
                     }

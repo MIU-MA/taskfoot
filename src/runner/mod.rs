@@ -10,7 +10,7 @@
 //!
 //! # 降级
 //! - Job 创建或关联失败，仍等待根进程并保留退出码，返回 job_unavailable，
-//!   作业指标与观测时点均未知。调用方仍在两秒观察期结束后扫描临时目录。
+//!   作业指标与观测时点均未知。调用方仍在选定的观察边界扫描临时目录。
 //! - CPU、峰值提交内存、PID 列表各自独立降级，警告码依次为 cpu_unavailable、
 //!   peak_commit_unavailable、remaining_unavailable。取不到程序名时保留 PID。
 //! - 创建、恢复、等待或读取退出码失败返回错误。切勿据此重试启动。
@@ -53,7 +53,7 @@ fn execute_with(
     cargo_target: bool,
     assign: fn(&Job, &OwnedHandle) -> bool,
 ) -> io::Result<(RunObservation, u64)> {
-    let (observation, elapsed, _) = launch_observed(spec, temp_dir, cargo_target, assign, None)?;
+    let (observation, elapsed, _) = launch_observed(spec, temp_dir, cargo_target, assign, None, 2)?;
     Ok((observation, elapsed))
 }
 
@@ -69,7 +69,15 @@ pub(crate) fn tracked(
     cargo_target: bool,
     recorder: &mut Recorder,
 ) -> io::Result<(RunObservation, u64, Tail)> {
-    launch_observed(spec, temp_dir, cargo_target, Job::assign, Some(recorder))
+    let grace_seconds = recorder.watch_seconds().min(2);
+    launch_observed(
+        spec,
+        temp_dir,
+        cargo_target,
+        Job::assign,
+        Some(recorder),
+        grace_seconds,
+    )
 }
 
 fn launch_observed(
@@ -78,6 +86,7 @@ fn launch_observed(
     cargo_target: bool,
     assign: fn(&Job, &OwnedHandle) -> bool,
     recorder: Option<&mut Recorder>,
+    grace_seconds: u64,
 ) -> io::Result<(RunObservation, u64, Tail)> {
     let job = Job::new();
     let (process, primary, started) = launch::suspended(spec, temp_dir, cargo_target)?;
@@ -108,7 +117,7 @@ fn launch_observed(
 
     // Keep the same grace period before the caller scans the directory even
     // if there is no job to query. Never query the wrapper's enclosing job.
-    thread::sleep(Duration::from_secs(2).saturating_sub(exited.elapsed()));
+    thread::sleep(Duration::from_secs(grace_seconds).saturating_sub(exited.elapsed()));
     let mut observation = match &job {
         Some(job) => job.observe(exited.elapsed().as_millis() as u64),
         None => RunObservation {

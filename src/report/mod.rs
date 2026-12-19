@@ -254,10 +254,11 @@ pub fn render_scan(s: &ScanResult, top: usize, run: Option<&ReportV1>) -> String
             .as_ref()
             .map(|l| format!("{} 个", l.len()))
             .unwrap_or("未知".into());
-        let when = p
-            .observed_after_ms
-            .map(|ms| format!("根进程退出后 {:.2} 秒", ms as f64 / 1000.0))
-            .unwrap_or("采样时刻未知".into());
+        let when = match p.observed_after_ms {
+            Some(0) => "根进程退出时".to_owned(),
+            Some(ms) => format!("根进程退出后 {:.2} 秒", ms as f64 / 1000.0),
+            None => "采样时刻未知".into(),
+        };
         let _ = writeln!(
             out,
             "作业快照    {when} · 当时仍运行 {count}\n资源累计    CPU {cpu} · 峰值提交内存 {peak}"

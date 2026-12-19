@@ -9,7 +9,7 @@ pub const VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION_PATCH")
 );
 pub const HELP: &str = " · Windows 任务内存与磁盘追踪
-  taskfoot run [--label <name>] [--watch 2..3600] [--cargo-target] [--brief] -- <exe> [args…]
+  taskfoot run [--label <name>] [--watch 0|2..3600] [--cargo-target] [--brief] -- <exe> [args…]
   taskfoot trace <run-id> [--now [--top 1..128]] [--json]
   taskfoot scan --root <dir> [--deep] [--top N] [--space [--by-allocated] [--out <new.html>]] [--details] [--json]
                 [--max-entries N] [--max-seconds N]
@@ -53,7 +53,7 @@ scan 按顶层目录汇总，根下归档单列。默认前 10 处，--top 0 仅
 scan --space --out 仅导出元数据排行（前 1 至 128 处），不做文件占用探测，不运行 Git。
 --space 另列留存排行和未分类构成，加 --details 查看未分类大文件（最多 128 项）。类型线索不能证明可删除。
 --by-allocated 改按 NTFS 报告的文件分配量排序。分类与复核量仍按文件长度，不推算删除收益。
-run 自动采样作业内存，保留根命令退出 2 秒时的快照。--watch N 同步观测到退出后 N 秒，作业清空时提前结束。
+run 默认在根命令退出时取一次轻量快照，不额外等待。加 --watch N 才会在退出后继续观测 N 秒，作业清空时提前结束。N 取 2..3600。
 trace 在运行中查看最近采样，结束后查看历史走势。--now 只读复测登记目录。不按旧 PID 查询当前进程。
 trace --now 加 --top N 按 NTFS 分配量列当前文件，排除保护项和硬链接。仅本次输出含相对文件名，分享前请复核。
 run --brief 缩短终端摘要，仍保存完整账单。可用 taskfoot bill <run-id> 或 taskfoot-gui --bill <run-id> 查看。

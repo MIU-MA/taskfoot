@@ -359,9 +359,23 @@ pub fn render(data: &Resources) -> String {
             .as_ref()
             .is_none_or(|a| a.last_after_ms.is_some())
     {
+        let when = data
+            .summary
+            .as_ref()
+            .and_then(|a| a.last_after_ms)
+            .map_or_else(
+                || "观测时刻未知".to_owned(),
+                |ms| {
+                    if ms == 0 {
+                        "根命令退出时".to_owned()
+                    } else {
+                        format!("根命令退出约 {:.1} 秒后", ms as f64 / 1000.)
+                    }
+                },
+            );
         let _ = writeln!(
             s,
-            "作业快照    峰值提交 {} · 根命令退出约 2 秒后仍运行 {}",
+            "作业快照    峰值提交 {} · {when}仍运行 {}",
             amount(data.peak_commit_bytes),
             count(data.remaining_at_grace)
         );

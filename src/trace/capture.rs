@@ -51,7 +51,10 @@ impl Recorder {
                 provisional: false,
                 run_id: h.start.run_id,
                 root_elapsed_ms: 0,
-                watch_seconds: watch.unwrap_or(2),
+                // The lightweight default records the exit boundary without
+                // imposing the historical two-second grace period. A longer
+                // follow-up is explicit with --watch N.
+                watch_seconds: watch.unwrap_or(0),
                 coarsened: false,
                 sampler_failed: false,
                 points: Vec::new(),
@@ -185,6 +188,10 @@ impl Recorder {
             .last()
             .and_then(|p| p.memory.as_ref())
             .is_some_and(|m| m.process_count == 0)
+    }
+
+    pub(crate) fn watch_seconds(&self) -> u64 {
+        self.trace.watch_seconds
     }
 
     fn follow(&mut self, tail: &Tail) {
