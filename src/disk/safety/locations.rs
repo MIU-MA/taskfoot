@@ -2,6 +2,7 @@
 //! The exclusive file handles are dropped before moving to the next file.
 //! This path never launches Git or creates quarantine receipts.
 use super::{Access, Check, Node, cause, check_cache_object, ntfs};
+use crate::disk::review::Fingerprint;
 use crate::disk::{Inventory, Progress, SpaceRow, inventory::FileSet, rules};
 use serde::Serialize;
 use std::{collections::BTreeSet, io, path::Path, time::Instant};
@@ -53,6 +54,12 @@ pub struct LocationProbe {
     bytes: u64,
     #[serde(skip)]
     conflict_lengths: u64,
+    #[serde(skip)]
+    product: Option<Fingerprint>,
+    #[serde(skip)]
+    packages: usize,
+    #[serde(skip)]
+    check_layout: bool,
 }
 
 impl LocationProbe {
@@ -89,6 +96,7 @@ impl LocationProbe {
         &mut self,
         result: io::Result<Node>,
         parent: &str,
+        parent_id: crate::contracts::DirectoryId,
         name: &str,
         metadata: impl FnOnce() -> io::Result<Node>,
     ) {
@@ -124,6 +132,9 @@ impl LocationProbe {
             self.checked_paths += 1;
         }
         self.check_object(&file);
+        if let Some(summary) = &mut self.product {
+            summary.add(Fingerprint::entry(&file, parent_id, name));
+        }
         if file.standard.NumberOfLinks != 1 {
             self.warn("shared_file");
         }
@@ -143,11 +154,12 @@ impl LocationProbe {
             _ => {}
         }
     }
-    fn folder(&mut self, dir: Node, path: &str, budget: &Budget<'_>, depth: u32) -> Check<()> {
+    fn folder(&mut self, dir: &Node, path: &str, budget: &Budget<'_>, depth: u32) -> Check<()> {
         if depth >= 48 {
             return Err("depth_limit");
         }
-        self.check_object(&dir);
+        self.check_object(dir);
+        let scope = depth == 1 && path.rsplit('/').next().is_some_and(|s| s.starts_with('@'));
         let mut dirs = Vec::new();
         let mut stop = None;
         dir.entries(|entry| {
@@ -159,14 +171,25 @@ impl LocationProbe {
                 self.warn("invalid_name");
                 return true;
             };
+            if self.check_layout
+                && (depth == 0 || scope)
+                && e.attrs & FILE_ATTRIBUTE_DIRECTORY == 0
+                && (scope || !matches!(e.name.as_str(), ".package-lock.json" | ".yarn-integrity"))
+            {
+                self.warn("unexpected_entry");
+            }
             if let Some(why) = ntfs::skip_reason(e.attrs) {
                 self.warn(why);
             } else if e.attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
                 dirs.push(e);
             } else {
-                self.file(dir.checked_child(&e, Access::Test), path, &e.name, || {
-                    dir.child(&e)
-                });
+                self.file(
+                    dir.checked_child(&e, Access::Test),
+                    path,
+                    dir.id,
+                    &e.name,
+                    || dir.child(&e),
+                );
             }
             true
         })
@@ -192,7 +215,22 @@ impl LocationProbe {
                 self.warn(why);
                 continue;
             }
-            if let Err(why) = self.folder(child, &rules::join(path, &e.name), budget, depth + 1) {
+            if let Some(summary) = &mut self.product {
+                summary.add(Fingerprint::entry(&child, dir.id, &e.name));
+            }
+            if self.check_layout
+                && (scope
+                    || depth == 0
+                        && !e.name.starts_with('@')
+                        && !matches!(e.name.as_str(), ".bin" | ".vite" | ".prisma" | ".cache"))
+            {
+                if super::ordinary(&child, "package.json") {
+                    self.packages += 1;
+                } else {
+                    self.warn("unexpected_entry");
+                }
+            }
+            if let Err(why) = self.folder(&child, &rules::join(path, &e.name), budget, depth + 1) {
                 if matches!(why, "probe_limit" | "interrupted") {
                     return Err(why);
                 }
@@ -215,13 +253,13 @@ impl LocationProbe {
             return Err("identity_changed");
         }
         if is_dir {
-            self.folder(child, &row.path, budget, 0)?;
+            self.folder(&child, &row.path, budget, 0)?;
         } else {
             let test = root.named(&row.path, false, Access::Test);
             if test.as_ref().is_ok_and(|f| f.id != row.identity) {
                 return Err("identity_changed");
             }
-            self.file(test, ".", &row.path, || {
+            self.file(test, ".", root.id, &row.path, || {
                 let held = root.named(&row.path, false, Access::Metadata)?;
                 if held.id != row.identity {
                     return Err(io::ErrorKind::InvalidData.into());
@@ -244,6 +282,37 @@ impl LocationProbe {
         }
         Ok(())
     }
+}
+
+/// Probe one exact product, including busy files. Another branch being
+/// unreadable is fine, but this entire subtree must match its own scan.
+pub(crate) fn probe_product(
+    dir: &Node,
+    name: &str,
+    snapshot: &Fingerprint,
+    node_layout: bool,
+    progress: &Progress,
+) -> LocationProbe {
+    let budget = Budget {
+        deadline: Instant::now() + Duration::from_secs(35),
+        remaining: AtomicUsize::new(250_000),
+        progress: Some(progress),
+    };
+    let mut probe = LocationProbe {
+        product: Some(Fingerprint::default()),
+        check_layout: node_layout,
+        ..Default::default()
+    };
+    if let Err(why) = probe.folder(dir, name, &budget, 0) {
+        probe.warn(why);
+    }
+    if probe.product.as_ref() != Some(snapshot) {
+        probe.warn("identity_changed");
+    }
+    if node_layout && probe.packages == 0 {
+        probe.warn("unexpected_entry");
+    }
+    probe
 }
 
 /// The desktop checks only the selected item. Its expected identity and

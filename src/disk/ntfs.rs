@@ -378,6 +378,48 @@ impl Node {
         Ok(OsString::from_wide(&buf[4..n]).into())
     }
 
+    /// Reopen an approved parent on the same local volume. The private
+    /// recovery record need not contain its absolute path. Revalidate the
+    /// entire normalized path and the full ID before using the directory.
+    pub(super) fn parent_by_id(&self, expected: DirectoryId) -> io::Result<Root> {
+        if expected.volume != self.id.volume || expected.file_id == [0; 16] {
+            return Err(invalid());
+        }
+        let descriptor = FILE_ID_DESCRIPTOR {
+            dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32,
+            Type: ExtendedFileIdType,
+            Anonymous: FILE_ID_DESCRIPTOR_0 {
+                ExtendedFileId: FILE_ID_128 {
+                    Identifier: expected.file_id,
+                },
+            },
+        };
+        // SAFETY: the volume hint stays open, descriptor matches its tag.
+        let handle = unsafe {
+            OpenFileById(
+                self.handle.as_raw_handle(),
+                &descriptor,
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                ptr::null(),
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            )
+        };
+        if handle == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: successful OpenFileById returns a newly owned handle.
+        let dir = Self::from_file(unsafe { OwnedHandle::from_raw_handle(handle) }, true)?;
+        if dir.id != expected || skip_reason(dir.basic.FileAttributes).is_some() {
+            return Err(invalid());
+        }
+        let pinned = root(&dir.final_path()?)?;
+        if pinned.node.id != expected {
+            return Err(invalid());
+        }
+        Ok(pinned)
+    }
+
     fn volume(letter: u8) -> io::Result<Self> {
         let drive = [letter as u16, 58, 0];
         let mut buf = [0; 1024];
@@ -586,6 +628,29 @@ impl Root {
 
     pub(super) fn contains_id(&self, id: DirectoryId) -> bool {
         self.node.id == id || self.ancestors.iter().any(|n| n.id == id)
+    }
+
+    // A nested package may belong to an outer worktree or a managed data
+    // directory. Do not let a missing .git at the package imply a clean tree.
+    pub(super) fn separate_package(&self) -> bool {
+        let absent = |dir: &Node, marker: &str| {
+            matches!(dir.named(marker,false,Access::Metadata),
+            Err(e) if e.kind()==io::ErrorKind::NotFound)
+        };
+        self.ancestors
+            .iter()
+            .skip(1)
+            .all(|dir| [".git", "package.json"].iter().all(|s| absent(dir, s)))
+            && self
+                .ancestors
+                .iter()
+                .skip(1)
+                .chain([&self.node])
+                .all(|dir| {
+                    [".svn", ".hg", "PG_VERSION", "CURRENT"]
+                        .iter()
+                        .all(|s| absent(dir, s))
+                })
     }
 
     /// Check pinned components from the approved root downwards only.

@@ -202,7 +202,7 @@ async function showWorktrees(rootOverride){
   </div>`,'wt-modal');
 }
 async function holders(key){
-  const r=getRow(key);
+  const r=disk.view?.rows.find(row=>row.key===key);
   if(!r)return;
   const d=modal('检查占用',loading('正在核对文件身份与占用进程…'));
   const task=request('probe',{key});
@@ -299,8 +299,12 @@ Object.assign(actions,{
 });
 
 function explainItem(key){
-  const r=getRow(key);
+  const r=disk.view?.rows.find(row=>row.key===key);
   if(!r||!r.block)return;
+  const inside=(disk.view.products?.items||[]).filter(item=>item.path===r.name||item.path.startsWith(r.name+'/'));
+  const only=inside.length===1?inside[0]:null;
+  const next=only?action('inspectProduct',only.block?'查子目录占用':'检查这份依赖','live','primary',only.key):
+    inside.length?action('reviewList','复核清单','list','primary'):'';
   const rows=Object.entries(r.reasons||{}).map(([why,bytes])=>[protections[why]||'需要保留的文件',bytes]);
   const notes=Object.keys(r.warnings||{}).length>0;
   const extra=Object.keys(r.ecosystems||{}).map(k=>ecosystems[k]).filter(Boolean).join('、');
@@ -309,9 +313,10 @@ function explainItem(key){
     <p class="prose">${esc(r.block)}</p>
     ${rows.length?`<div class="facts">${rows.map(([why,amount])=>`<div class="split"><span>${esc(why)}</span><b>${size(amount)}</b></div>`).join('')}</div>`:''}
     ${extra?`<p class="prose">识别到${esc(extra)}。仅凭目录名，无法确认其中的内容都可重新生成。</p>`:''}
+    ${only?`<p class="hint selectable">可单独检查 ${esc(only.path)} · ${size(only.bytes)}${only.block?'':'。只对信任的项目检查 Git 状态。'}</p>`:''}
     ${notes?'<p class="notice">扫描遇到变化或未能读取的内容，完整大小无法确认。</p>':''}
     <div class="split muted"><span>已看到 ${num(r.count)} 个文件</span><span>文件大小 ${size(r.logical)}</span></div>
-    <div class="modal-actions">${action('close','关闭')}${action('probe','检查占用','live','',key)}${action('reveal','定位原件','find','primary',key)}</div>
+    <div class="modal-actions">${action('close','关闭')}${action('probe','检查占用','live','',key)}${action('reveal','定位原件','find',next?'':'primary',key)}${next}</div>
   </section>`);
 }
 actions.explainItem=explainItem;

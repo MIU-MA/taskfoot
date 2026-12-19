@@ -411,6 +411,77 @@
         if(!checked.comparable||checked.decrease_bytes!==0||checked.after_bytes!==132)throw new Error('cache retained size');
         result.checks.push('same bytes after restoration');
       }
+      if(boot.suite==='review'){
+        openPage('disk');
+        await wait(()=>$('.dropzone'),'review entry point');
+        const root=disk.places.temp.replace(/\\$/,'');
+        if(!root.endsWith('\\taskfoot-review-'+boot.cwd.split('\\').pop()))throw new Error('missing isolated review fixture');
+        await scanFolder(root);
+        await wait(()=>$('#review-entry')&&disk.view.products.items.length===3,'exact nested products');
+        const initial=disk.view.logical;
+        await shot('review-summary');
+        const parent=disk.view.rows.find(r=>r.name==='build-42');
+        $('#disk-list [data-do=explainItem][data-id="'+parent.key+'"]').click();
+        await wait(()=>$('#modal .rationale [data-do=inspectProduct]'),'protected parent links to individual dependency');
+        $('#modal .rationale [data-do=inspectProduct]').click();
+        await wait(()=>$('#inspection h3')?.textContent.includes('build-42')&&$('#approve')?.disabled,'individual check from locked parent, no move');
+        dialog.close();await pause(90);
+        const open=()=>{
+          $('#review-entry').click();
+          return wait(()=>$$('.review-content [data-do=inspectProduct]').length===3,'prioritized review sheet');
+        };
+        await open();
+        if(disk.basket.length||!$('.review-content .review-row').textContent.includes('build-42/node_modules'))throw new Error('initial review');
+        await shot('review-list');
+        if(!$('.review-content .review-label small').textContent.includes('修改'))throw new Error('missing dependency age');
+        const press=name=>{
+          const key=disk.view.products.items.find(x=>x.path.startsWith(name+'/')).key;
+          $('#modal [data-id="'+key+'"][data-do=inspectProduct]').click();
+        };
+        press('preview');
+        await wait(()=>$('#inspection .holder code')?.textContent.includes('PID '),'nested holder identified');
+        if($$('#inspection .holder').length!==1 || /TaskFoot/i.test($('#inspection .holder b').textContent))throw new Error('probe reported itself as a lock holder');
+        if($('#approve')||dialog.dataset.ticket)throw new Error('busy item got confirmation');
+        await shot('review-in-use');
+        $('#modal [data-do=reviewList]').click();
+        await wait(()=>$('.review-content'),'back to list');
+        press('sandbox');
+        await wait(()=>$('#inspection .notice')?.textContent.includes('锁文件'),'missing rebuild evidence');
+        if($('#approve')||dialog.dataset.ticket)throw new Error('no lockfile got confirmation');
+        $('#modal [data-do=reviewList]').click();
+        await wait(()=>$('.review-content'),'review again');
+        $('.review-content [data-do=pickRegular]').click();
+        await wait(()=>disk.basket.length===1&&$('#modal [data-do=previewBasket]'),'add ordinary file only');
+        $('.review-content [data-do=pickRegular]').click();
+        await wait(()=>!disk.basket.length&&!$('#modal [data-do=previewBasket]'),'unmark ordinary file');
+        press('build-42');
+        await wait(()=>$('#inspection')&&$('#approve')?.disabled,'no preapproved folder');
+        await shot('review-inspected');
+        const ticket=dialog.dataset.ticket;
+        $('#modal [data-do=reviewList]').click();
+        await wait(()=>$('.review-content')&&!dialog.dataset.ticket,'cancel confirmation');
+        if(await request('confirm',{ticket,approved:true}).then(()=>true,()=>false))throw new Error('cancelled ticket accepted');
+        if((await request('vault')).entries.length)throw new Error('preview moved data');
+        press('build-42');
+        await wait(()=>$('#approve')?.disabled,'fresh confirmation gate');
+        $('#ack').click();$('#approve').click();
+        await wait(()=>ui.page==='vault'&&$('.vault-item')&&vault.entries[0]?.recovery,'isolated one dependency only');
+        if(disk.view||vault.entries.length!==1)throw new Error('stale view or extra hold');
+        await actions.discard(0);
+        if(!$('#approve')?.disabled)throw new Error('discard bypass');
+        dialog.close();await pause(90);
+        await actions.restore(0);
+        if(!$('#approve')?.disabled)throw new Error('restore bypass');
+        $('#ack').click();$('#approve').click();
+        await wait(()=>$('.vault-start')&&vault.entries.length===0,'restored out of persistent storage');
+        openPage('disk',root);
+        await wait(()=>disk.view?.logical===initial&&disk.view.products.items.length===3,'restored original bytes and list');
+        actions.viewMode('large');
+        await open();
+        $('#modal details:last-of-type summary').click();
+        $('#modal [data-do=explainItem][data-id="'+disk.view.rows.find(r=>r.name==='build-42').key+'"]').click();
+        await wait(()=>$('#modal .rationale [data-do=inspectProduct]'),'parent explanation from largest-file view');
+      }
       if(['history','disk','cart'].includes(boot.suite)){
         if(ui.page!=='disk')openPage('disk');
         await wait(()=>$('.dropzone'),'disk shortcuts');
@@ -425,7 +496,7 @@
         await wait(()=>$('#map rect'),'NTFS treemap');
         if(disk.view.rows.length<6) throw new Error('missing scan data');
         await shot('space');
-        if(boot.suite==='disk')await walkPage('space',3);
+        if(boot.suite==='disk')await walkPage('space',4);
         if($('#crumbs').innerHTML.includes('\\')||!disk.hidden)throw new Error('address was not masked');
         result.checks.push('root path mask');
         const revision=disk.view.revision;

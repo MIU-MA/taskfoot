@@ -172,8 +172,16 @@ pub fn scope_block(path: &Path) -> Option<&'static str> {
     let Ok(base) = ntfs::root(path) else {
         return Some(CHANGED);
     };
+    if !base.unmanaged() || restricted(&base) {
+        Some(UNMANAGED)
+    } else {
+        None
+    }
+}
+
+pub(super) fn restricted(base: &Root) -> bool {
     let Some(local) = std::env::var_os("LOCALAPPDATA") else {
-        return Some(UNMANAGED);
+        return true;
     };
     let first = base
         .path
@@ -182,7 +190,7 @@ pub fn scope_block(path: &Path) -> Option<&'static str> {
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase();
-    if matches!(
+    matches!(
         first.as_str(),
         "program files"
             | "program files (x86)"
@@ -190,13 +198,8 @@ pub fn scope_block(path: &Path) -> Option<&'static str> {
             | "recovery"
             | "system volume information"
             | "perflogs"
-    ) || in_profile(&base, Path::new(&local))
-        || !base.unmanaged()
+    ) || in_profile(base, Path::new(&local))
         || super::outside_state(&base.path, Path::new(&local)).is_err()
-    {
-        return Some(UNMANAGED);
-    }
-    None
 }
 
 /// Validate against the actual view, including file IDs, sizes, write times,

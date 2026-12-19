@@ -142,6 +142,13 @@ pub fn run_id(data: &Value) -> Result<Uuid, String> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Batch,
+    #[cfg(windows)]
+    Isolate(String),
+    #[cfg(windows)]
+    Held {
+        id: Uuid,
+        restore: bool,
+    },
     Recycle(String),
     Cache {
         op: String,
@@ -309,6 +316,14 @@ impl Service {
                 self.pending = None;
                 let action = match string(&data, "kind")? {
                     "batch" => Action::Batch,
+                    #[cfg(windows)]
+                    "isolate" => Action::Isolate(string(&data, "key")?.to_owned()),
+                    #[cfg(windows)]
+                    op @ ("restore_project" | "discard_project") => Action::Held {
+                        id: parse_id(std::ffi::OsStr::new(string(&data, "recovery")?))
+                            .ok_or(BAD)?,
+                        restore: op == "restore_project",
+                    },
                     "recycle" => Action::Recycle(string(&data, "key")?.to_owned()),
                     op @ ("hold" | "restore" | "discard") => Action::Cache {
                         op: op.to_owned(),
@@ -318,9 +333,18 @@ impl Service {
                     },
                     _ => return Err(BAD.into()),
                 };
-                let review = self.apply(&action, p, false)?;
+                let review = self.apply(&action, p, None)?;
+                if p.cancelled() {
+                    return Err("已取消检查".into());
+                }
+                if !review["block"].is_null() {
+                    return Ok(json!({"ticket":null,"review":review}));
+                }
                 let key = Uuid::new_v4();
-                let result = json!({"ticket":key,"review":review});
+                let mut result = json!({"ticket":key,"review":review});
+                if let Some(public) = result["review"].as_object_mut() {
+                    public.remove("seal");
+                }
                 self.pending = Some(Pending {
                     key,
                     action,
@@ -331,7 +355,15 @@ impl Service {
             }
             "confirm" => {
                 let item = Pending::take(&mut self.pending, &data)?;
-                if self.apply(&item.action, p, false)? != item.review {
+                // Product commits revalidate the complete bound snapshot and
+                // sharing state on the actual move handle. Avoid a third walk.
+                #[cfg(windows)]
+                if matches!(item.action, Action::Isolate(_) | Action::Held { .. }) {
+                    let answer = self.apply(&item.action, p, Some(&item.review))?;
+                    self.stale = true;
+                    return Ok(answer);
+                }
+                if self.apply(&item.action, p, None)? != item.review {
                     return Err(CHANGED.into());
                 }
                 if item.action == Action::Batch {
@@ -339,7 +371,7 @@ impl Service {
                     self.stale = true;
                     return Ok(receipt);
                 }
-                let result = self.apply(&item.action, p, true)?;
+                let result = self.apply(&item.action, p, Some(&item.review))?;
                 if matches!(item.action, Action::Recycle(_)) {
                     self.stale = true;
                 }
@@ -367,9 +399,19 @@ impl Service {
         }
         self.browse.as_deref().ok_or_else(|| CHANGED.into())
     }
-    fn apply(&self, action: &Action, p: &Progress, commit: bool) -> ResultData {
+    fn apply(&self, action: &Action, p: &Progress, approved: Option<&Value>) -> ResultData {
+        let commit = approved.is_some();
         match action {
             Action::Batch => self.basket.preview(p),
+            #[cfg(windows)]
+            Action::Isolate(key) => self.current()?.assess(key, p, commit),
+            #[cfg(windows)]
+            Action::Held { id, restore } => {
+                let seal = approved
+                    .map(|review| review["seal"].as_str().ok_or(CHANGED))
+                    .transpose()?;
+                platform::manage_held(*id, *restore, p, seal)
+            }
             Action::Recycle(key) => self.current()?.recycle(key, p, commit),
             Action::Cache {
                 op,

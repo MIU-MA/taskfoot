@@ -7,6 +7,7 @@ mod ntfs;
 mod overview;
 pub use overview::{DirectoryOverview, overview};
 mod profile;
+pub mod review;
 mod rules;
 pub mod safety;
 pub mod selection;
@@ -359,6 +360,7 @@ impl Notes {
 }
 
 struct Frame {
+    product: Option<usize>,
     ecology: ecology::Kind,
     dir: Node,
     path: String,
@@ -388,6 +390,7 @@ struct File {
 // records separately from empty hash slots.
 #[derive(Default)]
 struct Index {
+    products: review::Catalog,
     files: identity::Table<File>,
     classes: Classes,
     candidates: profile::Candidates,
@@ -761,6 +764,7 @@ impl Scan<'_> {
             group = Group::protected(&path, "incomplete_tree");
         }
         Frame {
+            product: None,
             ecology,
             dir,
             path,
@@ -876,7 +880,21 @@ impl Scan<'_> {
             }
             let path = rules::join(&frame.path, &entry.name);
             let group = frame.group.directory(&name, &path);
-            Some(self.frame(child, path, group, notes, frame.ecology.inside(&name)))
+            let mut next = self.frame(child, path, group, notes, frame.ecology.inside(&name));
+            if self.interactive {
+                next.product = frame.product;
+                if let Some(i) = frame.product {
+                    let entry = review::Fingerprint::entry(&next.dir, frame.dir.id, &entry.name);
+                    let mut index = self.files.lock().expect("identity table poisoned");
+                    index.products.child(i, entry, &next.group);
+                } else if matches!(frame.group, Group::Other)
+                    && let Some(kind) = review::ProductKind::detect(&name)
+                {
+                    let mut index = self.files.lock().expect("identity table poisoned");
+                    next.product = index.products.begin(kind, frame.dir.id, &next);
+                }
+            }
+            Some(next)
         } else {
             let bytes = child.standard.EndOfFile as u64;
             let group = frame.group.file(&frame.path, &entry.name, &name, bytes);
@@ -914,8 +932,14 @@ impl Scan<'_> {
         notes.shared |= links > 1;
         notes.has_candidate |=
             links == 1 && matches!(group, Group::Dependency(_) | Group::Archive(_));
+        let fingerprint = frame
+            .product
+            .map(|i| (i, review::Fingerprint::entry(&node, frame.dir.id, name)));
         // No filesystem access is performed under this lock.
         let mut index = self.files.lock().expect("identity table poisoned");
+        if let Some((i, entry)) = fingerprint {
+            index.products.child(i, entry, &group);
+        }
         let key = node.id.file_id;
         let Index {
             files,
@@ -923,6 +947,7 @@ impl Scan<'_> {
             candidates,
             top_files,
             top_allocated,
+            ..
         } = &mut *index;
         if let Some(first) = files.insert_or_existing(key, || {
             let tag = if links > 1 {
@@ -1008,6 +1033,7 @@ impl Scan<'_> {
         let mut index = self.files.into_inner().expect("identity table poisoned");
         let candidates = std::mem::take(&mut index.candidates);
         if self.interactive {
+            coverage.insights.products = std::mem::take(&mut index.products).finish();
             coverage.insights.by_size = std::mem::take(&mut index.top_files).ranked(&index);
             coverage.insights.by_allocation =
                 std::mem::take(&mut index.top_allocated).ranked(&index);

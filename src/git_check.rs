@@ -660,6 +660,53 @@ pub fn inspect(path: &Path) -> Git {
     inspect_inner(path, false)
 }
 
+/// Explicit, bounded check of a single local package. Ignore rules alone
+/// cannot prove that no files are already tracked by Git.
+pub(crate) fn check_modules(path: &Path) -> Result<&'static str, &'static str> {
+    const UNKNOWN: &str = "无法完整核对 Git 状态，请先在项目内检查";
+    let git = installed().ok_or(UNKNOWN)?;
+    let root = path.to_owned();
+    let result = bounded_with(Duration::from_secs(4), move |probe| {
+        let state = tracked(&root, &probe, true)?;
+        if !matches!(state.state, State::Clean | State::Dirty) {
+            return None;
+        }
+        let (code, files) = invoke(
+            &probe,
+            &git,
+            &root,
+            &["ls-files", "--cached", "-z", "--", ":(icase)node_modules/"],
+        )?;
+        if code != 0 {
+            return None;
+        }
+        if !files.is_empty() {
+            return Some(Err("Git 正在跟踪这份依赖里的文件，请保留"));
+        }
+        let (code, _) = invoke(
+            &probe,
+            &git,
+            &root,
+            &[
+                "check-ignore",
+                "--quiet",
+                "--no-index",
+                "--",
+                "node_modules/",
+            ],
+        )?;
+        match code {
+            1 => Some(Err("Git 没有忽略这份依赖，请先核对项目设置")),
+            0 if matches!(state.state, State::Dirty) => {
+                Some(Err("项目有未提交改动，请先在项目内核对"))
+            }
+            0 => Some(Ok("工作区干净，Git 已忽略且未跟踪依赖")),
+            _ => None,
+        }
+    });
+    result.unwrap_or(Err(UNKNOWN))
+}
+
 /// Read-only worktree inspection: defaults unset local `core.autocrlf` to
 /// `true` so clean Windows checkouts (CRLF on disk, LF in index) are not
 /// falsely flagged dirty when system/global Git config is isolated.

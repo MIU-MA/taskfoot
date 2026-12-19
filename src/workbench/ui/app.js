@@ -255,13 +255,16 @@ Object.assign(actions,{
   },
 });
 async function reviewAction(data,onDone) {
+  const kind=data.kind.replace(/_project$/,'');
+  const product=kind==='isolate';
   const [heading,verb,warning]={
+    isolate:['依赖检查','暂时隔离',''],
     recycle:['移入系统回收站？','移入回收站','先确认文件不再需要。移入后可从系统回收站还原，磁盘可用空间不一定立即增加。'],
     hold:['暂时隔离缓存？','移入隔离区','缓存会在同一卷中保留。需要时可从“隔离与恢复”放回原目录。'],
     restore:['恢复到原来的位置？','原地恢复','会重新核对原目录和缓存，不会覆盖原位置的新文件。'],
     discard:['将隔离项移入回收站？','移入回收站','此后不能直接在这里原地恢复。需要时请先从系统回收站还原到隔离区。磁盘可用空间不一定立即增加。']
-  }[data.kind];
-  const d=modal('正在检查',loading('核对文件身份、保护规则和占用情况…'));
+  }[kind];
+  const d=modal('正在检查',loading('核对文件身份、保护规则和占用情况…')+action('close','取消检查',null,'plain'));
   const task=request('prepare',data);
   const active=trackModal(d,task);
   const prep=await task.catch(err=>{
@@ -269,13 +272,19 @@ async function reviewAction(data,onDone) {
   });
   if(!active()||!prep)return;
   const {review:r,ticket}=prep;
-  const bin=['recycle','discard'].includes(data.kind);
-  modal(heading,`<div class="form"><div><h3 class="selectable">${esc(r.name)}</h3><p class="muted">${size(r.bytes)}${r.count?' · '+num(r.count)+' 个文件':''}</p></div>
+  const bin=['recycle','discard'].includes(kind);
+  const previous=product?action('reviewList','返回清单','back','plain'):action('close','取消');
+  const info=product?assessmentView(r,data.key):`<div class="form"><div><h3 class="selectable">${esc(r.name)}</h3><p class="muted">${size(r.bytes)}${r.count?' · '+num(r.count)+' 个文件':''}</p></div>
     <div class="hint selectable">${r.origin&&r.path!==r.origin?'隔离位置　':''}${esc(r.path)}
       ${r.origin&&r.path!==r.origin?`<p>原位置　${esc(r.origin)}</p>`:''}</div>
-    <div class="${bin?'notice':'prose'}">${r.archive?'归档可能是唯一成果。':''}${warning}</div></div>
-    <label class="ack"><input type="checkbox" id="ack">我已核对名称和位置，确认${verb}</label>
-    <div class="modal-actions">${action('close','取消')}<button type="button" id="approve" class="btn ${bin?'danger':'primary'}" disabled>${verb}</button></div>`);
+    <div class="${bin?'notice':'prose'}">${r.archive?'归档可能是唯一成果。':''}${kind==='restore'&&data.recovery?'只放回原项目，不会覆盖新安装的依赖。':warning}</div></div>`;
+  if(!ticket||r.block){
+    modal('暂时保留',info+`<div class="modal-actions">${previous}${action('reveal','定位原件','find','',data.key)}</div>`,'review-sheet');
+    return;
+  }
+  const consent=product?'我已确认项目不再使用这份依赖、包内没有手动改动，并且可以重新安装':'我已核对名称和位置，确认'+verb;
+  modal(heading,info+`<label class="ack"><input type="checkbox" id="ack">${consent}</label>
+    <div class="modal-actions">${previous}<button type="button" id="approve" class="btn ${bin?'danger':'primary'}" disabled>${verb}</button></div>`,product?'review-sheet':'');
   d.dataset.ticket=ticket;
   const ack=$('#ack'),approve=$('#approve');
   ack.onchange=()=>approve.disabled=!ack.checked;
@@ -286,7 +295,7 @@ async function reviewAction(data,onDone) {
     try{
       await request('confirm',{ticket,approved:true});
       d.close();
-      toast(data.kind==='hold'?'已隔离，可在隔离区恢复':data.kind==='restore'?'已放回原位置':'已移入系统回收站');
+      toast(kind==='hold'||product?'已隔离，可在隔离区恢复':kind==='restore'?'已放回原位置':'已移入系统回收站');
       onDone();
     }catch(e){
       modal('操作未完成',`<p class="notice">${esc(e.message)}</p><div class="modal-actions">${action('close','关闭')}</div>`);

@@ -117,6 +117,14 @@ pub fn inspect(
 ) -> Result<Holders, &'static str> {
     let _pinned = selection::selected(root, view, index)?;
     let probe = safety::probe_location(root, view, index, p);
+    describe(root, view.root_id, &probe, p)
+}
+pub(super) fn describe(
+    root: &Path,
+    root_id: crate::contracts::DirectoryId,
+    probe: &safety::LocationProbe,
+    p: &Progress,
+) -> Result<Holders, &'static str> {
     if p.cancelled() {
         return Err("已停止检查");
     }
@@ -133,7 +141,7 @@ pub fn inspect(
         let Ok(anchor) = ntfs::root(parent) else {
             continue;
         };
-        if !anchor.contains_id(view.root_id) {
+        if !anchor.contains_id(root_id) {
             continue;
         }
         let Ok(file) = anchor.node.named(name, false, Access::Metadata) else {
@@ -152,7 +160,10 @@ pub fn inspect(
                 .collect(),
         );
         files.push(relative.clone());
-        guards.push((anchor, file));
+        // Restart Manager counts our transient FILE_READ_ATTRIBUTES handle,
+        // too. Keep the parent pinned, but release our file handle before
+        // querying. A genuine independent lock in this process still counts.
+        guards.push((anchor, file.id, file.basic.ChangeTime));
     }
     if probe.busy_files > names.len() as u64 {
         warnings.push("lock_sample_limit")
@@ -163,13 +174,19 @@ pub fn inspect(
     });
     // A path-based shell API cannot attest an identity. If a conflicting file
     // changed while it ran, withhold attribution rather than name a bystander.
-    let stable = guards.iter().zip(&files).all(|((dir, node), relative)| {
-        let name = relative.rsplit('/').next().unwrap_or_default();
-        dir.node
-            .named(name, false, Access::Metadata)
-            .is_ok_and(|v| v.id == node.id)
-            && node.changed().is_ok_and(|changed| !changed)
-    });
+    let stable = guards
+        .iter()
+        .zip(&files)
+        .all(|((dir, id, changed_at), relative)| {
+            let name = relative.rsplit('/').next().unwrap_or_default();
+            dir.node
+                .named(name, false, Access::Metadata)
+                .is_ok_and(|v| {
+                    v.id == *id
+                        && v.basic.ChangeTime == *changed_at
+                        && matches!(v.changed(), Ok(false))
+                })
+        });
     if !stable {
         warnings.push("identity_changed")
     }

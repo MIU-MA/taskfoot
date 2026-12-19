@@ -74,6 +74,9 @@ impl StateDir {
     pub(crate) fn baseline_folder() -> io::Result<Self> {
         Self::in_area(None, false, "baselines")
     }
+    pub(crate) fn recovery(id: Option<Uuid>, create: bool) -> io::Result<Self> {
+        Self::in_area(id, create, "recovery")
+    }
     fn in_area(id: Option<Uuid>, create: bool, area: &'static str) -> io::Result<Self> {
         let mut path = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(invalid)?);
         if !path.is_absolute() {

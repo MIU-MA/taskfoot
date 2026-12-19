@@ -67,6 +67,7 @@ pub fn exercise(suite: &str, keep: bool) -> io::Result<()> {
             | "perf"
             | "disk"
             | "cart"
+            | "review"
             | "tray"
             | "home"
             | "starter"

@@ -230,6 +230,7 @@ fn send_to_bin(path: &Path) -> ResultData {
 pub struct Browse {
     root: PathBuf,
     inventory: Inventory,
+    product_keys: Vec<String>,
     keys: Vec<String>,
     large: Vec<(String, bool, usize)>,
     blocks: Vec<Option<&'static str>>,
@@ -267,6 +268,7 @@ impl Browse {
             && a.insights.by_size == b.insights.by_size
             && a.insights.by_allocation == b.insights.by_allocation
             && a.insights.ecosystems == b.insights.ecosystems
+            && a.insights.products == b.insights.products
             && a.stats.entries_seen == b.stats.entries_seen
             && a.stats.location_count == b.stats.location_count
             && a.scan.logical_bytes == b.scan.logical_bytes
@@ -301,6 +303,21 @@ impl Browse {
         }
         let root = std::path::absolute(path).map_err(|_| OPEN)?;
         let mut inventory = disk::interactive(&root, p).map_err(|_| OPEN)?;
+        inventory
+            .insights
+            .products
+            .describe(&root, inventory.root_id, p);
+        let product_keys = inventory
+            .insights
+            .products
+            .items
+            .iter()
+            .map(|_| Uuid::new_v4().to_string())
+            .collect::<Vec<_>>();
+        let mut products = json!(&inventory.insights.products);
+        for (i, key) in product_keys.iter().enumerate() {
+            products["items"][i]["key"] = json!(key);
+        }
         let mut keys = vec![];
         let mut rows = vec![];
         let mut large = vec![];
@@ -342,7 +359,8 @@ impl Browse {
         let view = json!({"root":root,"is_git":desktop::is_git_root(&root),"rows":rows,"ecosystems":inventory.insights.ecosystems,"large":{"logical":by_logical,"allocated":by_allocation},"logical":inventory.scan.logical_bytes,"allocated":inventory.stats.allocated_bytes,
             "complete":inventory.scan.complete,"skipped":inventory.scan.skipped_entries,"entries":inventory.stats.entries_seen,
             "warnings":inventory.scan.warnings,"reasons":inventory.stats.skipped_by_reason,"count":inventory.stats.location_count,
-            "elapsed":inventory.stats.elapsed_ms,"protected":inventory.scan.protected_bytes});
+            "elapsed":inventory.stats.elapsed_ms,"protected":inventory.scan.protected_bytes,
+            "products":products});
         // A basket may hold a few previous projections, never the full finding list.
         inventory.scan.findings = vec![];
         inventory.scan.protections = vec![];
@@ -352,6 +370,7 @@ impl Browse {
             Self {
                 root,
                 inventory,
+                product_keys,
                 keys,
                 large,
                 blocks,
@@ -387,6 +406,19 @@ impl Browse {
         let report = disk::lockers::inspect(&self.root, &self.inventory, self.index(key)?, p)?;
         Ok(json!(report))
     }
+    fn product(&self, key: &str) -> Result<&disk::review::Product, String> {
+        self.product_keys
+            .iter()
+            .position(|k| k == key)
+            .and_then(|i| self.inventory.insights.products.items.get(i))
+            .ok_or_else(|| CHANGED.to_owned())
+    }
+    pub fn assess(&self, key: &str, p: &Progress, commit: bool) -> ResultData {
+        let report = self
+            .product(key)?
+            .assess(&self.root, self.inventory.root_id, p, commit)?;
+        Ok(json!(report))
+    }
     pub fn registered(id: Uuid, dir: &str, p: &Progress) -> Result<(Self, Value), String> {
         if !matches!(dir, "temp" | "work") {
             return Err(CHANGED.into());
@@ -406,7 +438,9 @@ impl Browse {
         Self::scan(checked.path(), p)
     }
     pub fn reveal(&self, key: &str) -> Result<(), String> {
-        let checked = if let Some((_, physical, i)) = self.large.iter().find(|(k, _, _)| k == key) {
+        let checked = if let Ok(product) = self.product(key) {
+            product.locate(&self.root, self.inventory.root_id)?
+        } else if let Some((_, physical, i)) = self.large.iter().find(|(k, _, _)| k == key) {
             let lists = &self.inventory.insights;
             let file = if *physical {
                 &lists.by_allocation[*i]
@@ -514,6 +548,17 @@ pub fn manage(op: &str, id: Uuid, token: &str, cwd: Option<&Path>, commit: bool)
     Err(CHANGED.into())
 }
 
+pub fn manage_held(id: Uuid, restore: bool, p: &Progress, approved: Option<&str>) -> ResultData {
+    let item = disk::review::manage_held(id, restore, approved, p)?;
+    if let Some(checked) = &item.recycle {
+        return send_to_bin(checked.path());
+    }
+    if approved.is_some() {
+        return Ok(Value::Null);
+    }
+    Ok(json!(item))
+}
+
 pub fn history(op: &str, data: &Value, p: &Progress, cwd: Option<&Path>) -> ResultData {
     if op == "history" {
         if data["activity"] == true {
@@ -523,11 +568,18 @@ pub fn history(op: &str, data: &Value, p: &Progress, cwd: Option<&Path>) -> Resu
     }
     if op == "vault" {
         let vault = desktop::vault_records().map_err(|_| HISTORY)?;
-        let entries:Vec<_>=vault.entries.into_iter().filter_map(|(id,seal)|{
+        let mut entries:Vec<_>=vault.entries.into_iter().filter_map(|(id,seal)|{
             let proof=seal?;
             Some(json!({"run":id,"path":proof.path,"bytes":proof.bytes,"token":proof.token(id),"kind":proof.kind}))
         }).collect();
-        return Ok(json!({"entries":entries,"uncertain":vault.uncertain}));
+        let (products, uncertain) = disk::review::held_items();
+        entries.extend(products.into_iter().map(|item| {
+            json!({
+                "recovery":item.id,"path":item.origin.as_ref().unwrap_or(&item.path),
+                "original_missing":item.origin.is_none(),"bytes":item.bytes,"kind":"Node 依赖"
+            })
+        }));
+        return Ok(json!({"entries":entries,"uncertain":vault.uncertain+uncertain}));
     }
     let id = run_id(data)?;
     match op {

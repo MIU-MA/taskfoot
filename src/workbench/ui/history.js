@@ -526,10 +526,10 @@ async function readVault(){
       $('#body').innerHTML=`<section class="vault-home">${header}
         <div class="panel vault-start">
           <div class="empty-ico">${icon('vault',26)}</div>
-          <h2>还没有隔离的缓存</h2>
-          <p>不确定缓存能不能删？可以先移到这里，测试项目后再决定。<br>只支持通过检查的 Vite 和 Prisma 缓存，隔离后仍占磁盘空间。</p>
+          <h2>还没有隔离的内容</h2>
+          <p>从磁盘空间的复核清单检查 Node 依赖，或在这里查找任务缓存。<br>隔离后仍占磁盘空间，需要时可原地恢复。</p>
           ${cacheSearch()}
-          <div class="vault-links">${action('about','如何隔离和恢复？','info','plain tight')}${action('nav','去磁盘空间找大文件','disk','plain tight','disk')}</div>
+          <div class="vault-links">${action('about','如何隔离和恢复？','info','plain tight')}${action('nav','去磁盘空间检查依赖','disk','plain tight','disk')}</div>
         </div></section>`;
       return;
     }
@@ -537,7 +537,9 @@ async function readVault(){
       <div class="panel vault-top"><div class="empty-ico">${icon('vault',23)}</div><div><h2>${entries.length} 项暂存 · ${size(entries.reduce((s,e)=>s+e.bytes,0))}</h2><small>隔离时记录，仍占用原磁盘。操作前会再次检查。</small></div></div>
       <div class="panel vault-list">${entries.map((r,i)=>`<div class="vault-item">
         <div><div class="inline"><span class="tag">${esc(r.kind)}</span><b>${size(r.bytes)}</b></div>
-          <p class="selectable">${esc(r.path)}</p><button class="task-ref" data-do="openReceipt" data-id="${esc(r.run)}">查看任务 ${esc(r.run.slice(0,8))} ${icon('right',12)}</button></div>
+          <p class="selectable">${esc(r.path)}</p>${r.recovery?
+            `<small>${r.original_missing?'无法定位原项目，已显示隔离位置。请先核对原目录。':'来自磁盘复核 · 只隔离了依赖'}</small>`:
+            `<button class="task-ref" data-do="openReceipt" data-id="${esc(r.run)}">查看任务 ${esc(r.run.slice(0,8))} ${icon('right',12)}</button>`}</div>
         <div class="inline">${action('restore','原地恢复','restore','',i)}${action('discard','移入回收站','trash','plain risky',i)}</div></div>`).join('')}</div>
       ${cacheSearch()}</section>`;
   }catch(err){if(ui.epoch===epoch&&revision===vault.revision)$('#body').innerHTML=empty('alert','无法核对隔离记录',err.message,action('refreshVault','重试','refresh'))}
@@ -545,6 +547,7 @@ async function readVault(){
 views.vault={enter:readVault,leave(){vault.entries=[]}};
 const vaultOp=(kind,i)=>{
   const entry=vault.entries[+i];
+  if(entry?.recovery)return reviewAction({kind:kind+'_project',recovery:entry.recovery},()=>{forgetScan();return readVault()});
   if(entry)return reviewAction({kind,run:entry.run,token:entry.token},readVault);
 };
 Object.assign(actions,{

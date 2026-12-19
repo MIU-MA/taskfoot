@@ -56,6 +56,7 @@ pub struct Amount {
 }
 #[derive(Default, Debug)]
 pub struct Insights {
+    pub products: super::review::Catalog,
     pub by_size: Vec<RankedFile>,
     pub by_allocation: Vec<RankedFile>,
     pub ecosystems: BTreeMap<&'static str, Amount>,

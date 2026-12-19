@@ -3,6 +3,7 @@
 mod locations;
 use super::ntfs::{self, Access, Node};
 use crate::contracts::{DirectoryId, Kind, ScanResult, Scope};
+pub(super) use locations::probe_product;
 pub use locations::{LocationProbe, probe_location, probe_locations};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

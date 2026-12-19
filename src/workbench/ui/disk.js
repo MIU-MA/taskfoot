@@ -128,6 +128,7 @@ function diskRender(){
       ${disk.trail.length>1?btn('up','返回上一级','back','tight'):icon('folder',19)}
       <div id="crumbs"></div><span id="mask-root"></span></div>
       <div class="inline"><span id="changes"></span>${info}<small>${num(v.entries)} 项 · <span id="elapsed">${scanTime(v.elapsed)}</span></small></div></div>
+    ${v.products?reviewBanner(v):''}
     <div class="panel disk-data">
       <div class="map-summary"><div class="inline"><strong id="disk-value"></strong><span id="disk-side" class="muted"></span></div>
         <div class="inline">${v.allocated!=null?tabs('unit',{allocated:'磁盘占用',logical:'文件大小'},disk.unit):'<small>文件大小</small>'}
