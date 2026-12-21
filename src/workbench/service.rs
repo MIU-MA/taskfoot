@@ -193,6 +193,22 @@ impl Service {
     fn handle(&mut self, call: Call, p: &Progress, proxy: &EventLoopProxy<Notice>) -> ResultData {
         let Call { op, data, .. } = call;
         match op.as_str() {
+            #[cfg(windows)]
+            "space_observation" => {
+                use taskfoot::space::{Scope, observe};
+                let scope = match string(&data, "mode")? {
+                    "drives" => Scope::Drives,
+                    "discover" => Scope::Discover,
+                    "folder" => Scope::Folder(string(&data, "root")?.into()),
+                    _ => return Err(BAD.into()),
+                };
+                Ok(observe(scope, true, p)?.workbench())
+            }
+            #[cfg(windows)]
+            "open_bin" => {
+                platform::open_bin()?;
+                Ok(Value::Null)
+            }
             "places" => platform::places(),
             "scan" | "drill" => {
                 self.pending = None;

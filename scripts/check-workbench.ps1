@@ -2,7 +2,7 @@
 # All input is synthetic. Screenshots and receipts remain under target for inspection.
 [CmdletBinding()]
 param(
-    [ValidateSet('all','home','starter','live','disk','history','vault','cart','review','perf','tray','worktrees','memory')]
+    [ValidateSet('all','home','starter','live','balance','disk','history','vault','cart','review','perf','tray','worktrees','memory')]
     [string]$Suite = 'all',
     [switch]$Release,
     [switch]$KeepSamples
@@ -185,7 +185,7 @@ function Invoke-TaskFootVisualTest([string]$Case) {
         $inputs = @(New-TaskFootSpaceFixture $temp $false $true)
     }
     $gitTarget = $null
-    if ($Case -in @('home','history','disk','cart','memory')) { $inputs = @(New-TaskFootSpaceFixture $temp ($Case -eq 'cart')) }
+    if ($Case -in @('home','history','disk','cart','memory','balance')) { $inputs = @(New-TaskFootSpaceFixture $temp ($Case -eq 'cart')) }
     if ($Case -eq 'worktrees') { $gitTarget = New-TaskFootGitFixture $temp }
     try {
         if ($Case -eq 'cart') {
@@ -278,6 +278,6 @@ function Invoke-TaskFootVisualTest([string]$Case) {
 
 Assert-TaskFootTestPath $gui
 Assert-TaskFootTestPath $probe
-$cases = if ($Suite -eq 'all') { @('home','starter','live','disk','history','vault','cart','review','perf','tray','worktrees','memory') } else { @($Suite) }
+$cases = if ($Suite -eq 'all') { @('home','starter','live','balance','disk','history','vault','cart','review','perf','tray','worktrees','memory') } else { @($Suite) }
 foreach ($case in $cases) { Invoke-TaskFootVisualTest $case }
 Write-Host 'Screenshots and receipts kept in the test folders printed above. This check never commits a move to the system Recycle Bin.'

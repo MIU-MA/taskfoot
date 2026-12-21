@@ -153,6 +153,7 @@ pub struct Profile {
     root: DirectoryId,
     scratch: DirectoryId,
     browser: DirectoryId,
+    space: DirectoryId,
     cache_new: bool,
 }
 impl Profile {
@@ -160,6 +161,10 @@ impl Profile {
         let home = root.join("TaskFoot");
         let path = home.join("WebView");
         let checked = directory_id(&home)?;
+        // The overview records one drive sample. Reserve its directory
+        // before launch so cleanup cannot adopt an existing journal.
+        let space = home.join("space");
+        fs::create_dir(&space)?;
         fs::create_dir(&path)?;
         let id = directory_id(&path)?;
         // Register the browser folder before the runtime starts. A replacement
@@ -175,8 +180,54 @@ impl Profile {
             root: directory_id(root)?,
             scratch: directory_id(&temp)?,
             browser: directory_id(&browser)?,
+            space: directory_id(&space)?,
             cache_new: !root.join("Microsoft").try_exists()?,
         })
+    }
+
+    fn finish_space(&self, home: &Path) -> io::Result<()> {
+        let changed = || io::Error::other("测试空间记录发生变化，保留样本");
+        let path = home.join("space");
+        let pinned =
+            taskfoot::disk::selection::directory(&path, self.space).map_err(|_| changed())?;
+        let mut expected = Transfers {
+            files: vec![],
+            folders: vec![],
+        };
+        for item in fs::read_dir(&path)? {
+            let item = item?;
+            if !item.file_type()?.is_file() {
+                return Err(changed());
+            }
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(item.path())?;
+            let meta = file.metadata()?;
+            if meta.file_attributes() & !(FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NORMAL) != 0 {
+                return Err(changed());
+            }
+            match item.file_name().to_str() {
+                Some("write.lock") if meta.len() == 0 => {}
+                Some("observations.json") if meta.len() <= 2 * 1024 * 1024 => {
+                    let data: serde_json::Value =
+                        serde_json::from_reader(file).map_err(|_| changed())?;
+                    if data["schema_version"] != 1 || data["home"] != serde_json::json!(self.space)
+                    {
+                        return Err(changed());
+                    }
+                }
+                _ => return Err(changed()),
+            }
+            expected.files.push(item.path());
+        }
+        drop(pinned);
+        // Reuse the private scratch checks for hard links and live handles.
+        if !expected.remove(&path, self.space)? {
+            return Err(changed());
+        }
+        Ok(())
     }
     // Only look for file names in this experiment's fresh WebView profile.
     // A recovered helper failure must not look like a clean stress run. Do
@@ -277,9 +328,10 @@ impl Profile {
             }
             drop(pinned);
             if fs::remove_dir(&self.path).is_ok() {
-                if directory_id(root)? != self.root {
+                if directory_id(root)? != self.root || directory_id(parent)? != self.home {
                     return Err(error());
                 }
+                self.finish_space(parent)?;
                 // Windows sometimes creates these empty shell cache directories
                 // in the brand new LOCALAPPDATA. Never remove any cache files.
                 if self.cache_new {

@@ -25,6 +25,8 @@ mod operations;
 #[cfg(windows)]
 mod report;
 #[cfg(windows)]
+pub mod space;
+#[cfg(windows)]
 mod store;
 #[cfg(windows)]
 mod timeline;

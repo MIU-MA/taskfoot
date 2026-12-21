@@ -8,6 +8,7 @@ pub enum Action {
     Connect(crate::connect::Mode),
     Version,
     Scan(ScanOptions),
+    Space(crate::space::Scope, bool),
     Review(PathBuf, usize),
     Worktrees(Option<PathBuf>),
     Locations(LocationOptions),
@@ -229,6 +230,26 @@ pub fn parse(mut args: Vec<OsString>) -> Option<(Action, bool)> {
         args.remove(args.iter().position(|a| a == "--json")?);
     }
     let action = match command.as_str() {
+        "space" => {
+            let mut args = args.into_iter();
+            let mut scope = None;
+            let mut save = true;
+            while let Some(flag) = args.next() {
+                match flag.to_str()? {
+                    "--discover" if scope.is_none() => scope = Some(crate::space::Scope::Discover),
+                    "--read-only" if save => save = false,
+                    "--root" if scope.is_none() => {
+                        let root = args.next()?;
+                        if root.is_empty() || root.to_string_lossy().starts_with("--") {
+                            return None;
+                        }
+                        scope = Some(crate::space::Scope::Folder(root.into()));
+                    }
+                    _ => return None,
+                }
+            }
+            Action::Space(scope.unwrap_or(crate::space::Scope::Drives), save)
+        }
         "history" | "dashboard" => {
             let mut it = args.into_iter();
             let (mut out, mut limit) = (None, None);

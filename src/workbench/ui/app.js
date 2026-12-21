@@ -19,7 +19,7 @@ if(boot.platform==='windows'&&boot.tray)request('tray').then(showTray).catch(fai
 // round trip to another page can leave navigation, selections or drafts.
 function canReleaseOverview(){
   return ui.page==='live'&&ui.epoch===1&&!boot.entry&&!ui.compact&&!trayState.on&&!ui.graphicsFailed&&
-    !ui.running.size&&!disk.job&&!disk.view&&!disk.basket.length&&
+    !ui.running.size&&!disk.job&&!disk.view&&!disk.basket.length&&!balance.job&&balance.mode==='drives'&&
     !!live.data&&!live.paused&&!live.exact&&!live.query&&!live.open.size&&
     live.grouped==='tree'&&live.order==='bytes'&&!live.ascending&&live.filter==='all'&&
     $('#live-search')?.value===''&&$('#group-mode')?.value==='tree'&&
@@ -120,7 +120,7 @@ let switchingHome=false;
 dialog.addEventListener('cancel',e=>{if(dialog.dataset.busy)e.preventDefault()});
 dialog.addEventListener('close',()=>finishModal(dialog));
 Object.assign(actions,{
-  refresh(){if(ui.page==='disk'){if($('#crumbs')&&!disk.job)actions.rescan()}else if(ui.page==='history')actions.refreshHistory();else if(ui.page==='vault')actions.refreshVault();else tick()},
+  refresh(){if(ui.page==='disk'){if($('#crumbs')&&!disk.job)actions.rescan()}else if(ui.page==='history')actions.refreshHistory();else if(ui.page==='vault')actions.refreshVault();else {tick();actions.remeasure()}},
   nav(name){if(name!==ui.page)openPage(name)},
   theme:setTheme,
   async liteHome(){

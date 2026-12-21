@@ -830,6 +830,7 @@ mod tests {
                 fs::remove_dir(scratch).unwrap();
                 fs::remove_dir(state.join("WebView/EBWebView")).unwrap();
                 fs::remove_dir(state.join("WebView")).unwrap();
+                fs::remove_dir(state.join("space")).unwrap();
             }
         }
         assert_eq!(directory_id(&root).unwrap(), id);
@@ -839,6 +840,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn benchmark_refuses_an_unexpected_drive_journal() {
+        let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+        let base_id = directory_id(&parent).unwrap();
+        let root = parent.join(format!("browser-test-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let state = root.join("TaskFoot");
+        fs::create_dir(&state).unwrap();
+        let profile = browser_data::Profile::new(&root).unwrap();
+        let space = state.join("space");
+        let reserved = directory_id(&space).unwrap();
+        let sentinel = space.join("observations.json");
+        fs::write(&sentinel, b"unrelated").unwrap();
+        assert!(profile.finish().is_err());
+        assert_eq!(directory_id(&parent).unwrap(), base_id);
+        assert_eq!(directory_id(&space).unwrap(), reserved);
+        assert_eq!(fs::read(&sentinel).unwrap(), b"unrelated");
+        fs::remove_file(sentinel).unwrap();
+        for dir in [space, state, root] {
+            fs::remove_dir(dir).unwrap();
+        }
+    }
     #[test]
     fn a_replaced_browser_folder_is_never_ours_to_clean() {
         let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
@@ -864,6 +887,7 @@ mod tests {
             browser,
             browser_data::temporary(&root),
             home,
+            state.join("space"),
             state,
             root,
         ] {

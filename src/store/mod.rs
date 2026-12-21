@@ -65,6 +65,25 @@ impl StateDir {
     pub(crate) fn connections(create: bool) -> io::Result<Self> {
         Self::in_area(None, create, "connections")
     }
+    pub(crate) fn space(create: bool) -> io::Result<Self> {
+        Self::in_area(None, create, "space")
+    }
+    /// Only the storage journal can be replaced here. Never take a file
+    /// name from the journal itself. Serialize compare-and-publish on disk.
+    pub(crate) fn lock_space(&self) -> io::Result<File> {
+        if self.path.file_name().is_none_or(|n| n != "space") {
+            return Err(invalid());
+        }
+        let guard = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(self.path.join("write.lock"))?;
+        plain(&guard, false)?;
+        Ok(guard)
+    }
     pub(crate) fn plugin(id: Uuid, create: bool) -> io::Result<Self> {
         Self::in_area(Some(id), create, "plugins")
     }
@@ -144,12 +163,12 @@ impl StateDir {
         self.publish_bytes(name, &serde_json::to_vec(data)?, false)
     }
     pub(crate) fn publish_bytes(&self, name: &str, data: &[u8], replace: bool) -> io::Result<()> {
-        if !disk::valid_location(name)
-            || (replace
-                && (self.path.file_name().is_none_or(|n| n != "connections")
-                    || !name.starts_with("orca-")
-                    || !name.ends_with(".json")))
-        {
+        let replace_allowed = match self.path.file_name().and_then(|n| n.to_str()) {
+            Some("connections") => name.starts_with("orca-") && name.ends_with(".json"),
+            Some("space") => name == "observations.json",
+            _ => false,
+        };
+        if !disk::valid_location(name) || replace && !replace_allowed {
             return Err(invalid());
         }
         let staging = self.path.join(format!("{}.part", Uuid::new_v4()));

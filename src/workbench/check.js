@@ -80,6 +80,37 @@
       live.data={rows,cores:16,count:rows.length,total:32*1073741824,sum:rows.reduce((s,r)=>s+r.bytes,0),used:19.85*1073741824,cpu:32.4};
       live.samples=Array.from({length:25},(_,i)=>({cpu:18+(i*7%8)+(i%5===2?15:0),used:16+i*.13+Math.sin(i*1.3)*.58+Math.cos(i/2),sum:3+i*.12+Math.cos(i/2)+Math.sin(i*2)*.8}));
       liveSummary(live.data);liveRows();
+      if(boot.platform==='windows'){
+        await wait(()=>balance.data?.drives?.length&&!balance.job,'fixed drive summary available');
+        if(boot.suite==='balance'){
+          $('#balance [data-do=discoverSpace]').click();
+          await wait(()=>balance.mode==='discover'&&!balance.job&&balance.data.saved,'bounded directory check');
+          if(!balance.data.locations.some(r=>r.kind==='temp'&&r.allocated_bytes>0))throw new Error('fixture was not measured');
+          const first=balance.data.observed_at_ms;
+          $('#balance [data-do=remeasure]').click();
+          await wait(()=>!balance.job&&balance.data.previous_at_ms===first,'repeat same storage scope');
+          if($('#balance').textContent.includes('时间未知'))throw new Error('invalid previous timestamp');
+          if(!balance.data.locations.some(r=>r.state==='unchanged'&&r.change_bytes===0))throw new Error('missing comparable folder');
+          await wait(()=>$('#balance [data-do=balanceOpen]'),'open measured location');
+          actions.balanceMore();
+          if($$('.balance-row').length!==balance.data.locations.length)throw new Error('storage list incomplete');
+          actions.balanceMore();
+          const latest=balance.data;
+          $('#balance [data-do=balanceCompact]').click();
+          await Promise.resolve();
+          if($('#balance .balance-row')||balance.job)throw new Error('collapse should only hide details');
+          $('#balance [data-do=balanceCompact]').click();
+          await Promise.resolve();
+          if(!$('#balance .balance-row')||balance.job||balance.data!==latest)throw new Error('lost comparison');
+          result.checks.push('fold and expand without updating the record');
+        }
+        // Only synthetic volume readings may appear in screenshots.
+        balance.data.drives=['C','D'].map((drive,i)=>({drive,system:!i,total_bytes:(i?512:256)*2**30,
+          free_bytes:(i?184:62)*2**30,free_change_bytes:(i?1:-3)*2**30,state:'comparable',
+          recycle:{items:3,logical_bytes:745*2**20},recycle_change_bytes:100*2**20}));
+        balance.data.observed_at_ms=Date.now();balance.data.previous_at_ms=Date.now()-24*3600*1000;
+        paintBalance();
+      }
       if(boot.suite==='memory'){
         await measureMemory(wait,rows,pause,result);
         await measureNavigation(wait);
@@ -88,6 +119,24 @@
       }
       setTheme('dark');await shot('overview');
       setTheme('light');await shot('light');
+      if(boot.suite==='balance'){
+        const root=balance.data.locations.find(r=>r.root)?.root;
+        if(!root)throw new Error('no safe navigation target');
+        $('#balance [data-do=balanceOpen]').click();
+        await wait(()=>ui.page==='disk'&&disk.view&&!disk.job,'open disk details from growth result');
+        openPage('live');
+        await wait(()=>balance.mode==='discover'&&$('#balance .balance-row'),'retain comparison on return');
+        await measureBalance('folder',root);
+        if(balance.data.scope!=='folder')throw new Error('folder scope not selected');
+        await actions.remeasure();
+        if(balance.data.locations[0].change_bytes!==0)throw new Error('custom scope recheck failed');
+        const requestInFlight=measureBalance('discover');
+        leaveBalance();
+        await requestInFlight;
+        if(balance.job||balance.mode!=='folder')throw new Error('stale response replaced selection');
+        result.checks.push('selected folder rechecked','cancel ignores stale result');
+        end();return;
+      }
       live.grouped='tree';liveRows();
       await wait(()=>document.querySelectorAll('.proc.line').length<names.length,'parent process tree');
       live.grouped='app';liveRows();
@@ -707,7 +756,7 @@
         }
         await shot('guide-small');
         dialog.close();
-        await walkPage('live',3,2);
+        await walkPage('live',boot.platform==='windows'?5:3,2);
         actions.about();
         $('[data-do=guideGo][data-id=example]').click();
         await wait(()=>dialog.open&&$('#example-plan')&&!$('#example-plan').hidden,'guide opens a preview only');

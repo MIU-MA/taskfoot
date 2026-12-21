@@ -420,7 +420,7 @@ impl Node {
         Ok(pinned)
     }
 
-    fn volume(letter: u8) -> io::Result<Self> {
+    pub(super) fn volume(letter: u8) -> io::Result<Self> {
         let drive = [letter as u16, 58, 0];
         let mut buf = [0; 1024];
         // SAFETY: drive is NUL terminated and buf is writable.
@@ -463,6 +463,13 @@ impl Node {
     // Read one batch of names and IDs from the handle itself. Returning false
     // from visit stops iteration immediately, even in a huge single directory.
     pub fn entries(&self, mut visit: impl FnMut(io::Result<Entry>) -> bool) -> io::Result<()> {
+        self.entries_timed(|entry, _, _| visit(entry))
+    }
+
+    pub(super) fn entries_timed(
+        &self,
+        mut visit: impl FnMut(io::Result<Entry>, i64, i64) -> bool,
+    ) -> io::Result<()> {
         let mut buffer = [0u64; 2048];
         loop {
             // SAFETY: buffer is 8-byte aligned and its full byte size is passed.
@@ -524,7 +531,7 @@ impl Node {
                                 file_id: record.FileId.Identifier,
                             })
                         });
-                    if !visit(entry) {
+                    if !visit(entry, record.CreationTime, record.LastWriteTime) {
                         return Ok(());
                     }
                 }

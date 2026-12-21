@@ -22,6 +22,7 @@ const icons = {
   search:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 6 6',
   plus:'M5 12h14M12 5v14', close:'m6 6 12 12M6 18 18 6', check:'m4 12 5 5L20 6',
   right:'m9 5 7 7-7 7',left:'m15 5-7 7 7 7', down:'m5 9 7 7 7-7',
+  up:'M5 15l7-7 7 7',
   arrowdown:'M12 4v16m-6-6 6 6 6-6',arrowup:'M12 20V4m-6 6 6-6 6 6',
   next:'M4 12h16m-6-6 6 6-6 6', back:'M20 12H4m6-6-6 6 6 6',
   play:'M6 4v16l13-8z', pause:'M8 5v14m8-14v14',

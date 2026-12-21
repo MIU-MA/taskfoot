@@ -324,7 +324,7 @@ function liveStatus(){
   const status=$('#live-status');
   if(!status)return;
   const paused=live.paused;
-  status.innerHTML=`<span class="dot"></span>${paused?'已暂停':'每 2 秒更新'}`;
+  status.innerHTML=`<span class="dot"></span>${paused?'进程已暂停':'进程每 2 秒更新'}`;
   status.className=paused?'label':'label positive';
   $('#pause-slot').innerHTML=btn('pause',paused?'恢复采样':'暂停采样',paused?'play':'pause','plain');
 }
@@ -361,7 +361,8 @@ function liveToolbar(){
 views.live={
   enter(){
     heading('实时总览','<span id="live-status"></span>',`<span id="pause-slot"></span>${launchBtn()}`);
-    $('#body').innerHTML=`<section id="metrics" class="panel metrics">${loading('正在读取本机用量')}</section>
+    $('#body').innerHTML=`${boot.platform==='windows'?'<section class="panel" id="balance" aria-label="磁盘变化"></section>':''}
+      <section id="metrics" class="panel metrics">${loading('正在读取本机用量')}</section>
       ${welcomeTip()}
       <div class="toolbar" id="live-tools"></div>
       <section class="panel processes"><div class="proc cols" id="live-cols">
@@ -370,10 +371,12 @@ views.live={
       </div><div id="live-list">${loading('正在读取进程')}</div></section>
       <div class="split live-foot"><span id="proc-count"></span><span>内存变化取相邻两次采样</span></div>`;
     liveStatus();liveToolbar();
+    enterBalance();
     if(live.data){liveSummary(live.data);liveRows()}
     tick();
   },
   leave(){
+    leaveBalance();
     clearTimeout(live.timer);cancelAnimationFrame(liveFrame);liveFrame=0;
     live.samples=[];live.paths.clear();live.times=[];live.data=null;live.paused=false;
     const holder=$('#live-list');

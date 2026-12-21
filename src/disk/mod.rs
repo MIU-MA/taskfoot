@@ -1,3 +1,4 @@
+pub(crate) mod discovery;
 mod ecology;
 mod identity;
 pub use ecology::Insights;

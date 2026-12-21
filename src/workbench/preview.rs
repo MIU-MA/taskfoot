@@ -63,6 +63,7 @@ pub fn exercise(suite: &str, keep: bool) -> io::Result<()> {
         suite,
         "history"
             | "live"
+            | "balance"
             | "vault"
             | "perf"
             | "disk"

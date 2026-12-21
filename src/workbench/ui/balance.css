@@ -1,0 +1,50 @@
+/* Disk reads are discrete observations, separate from the live CPU clock. */
+#balance{padding:14px 20px;margin-bottom:14px;container-type:inline-size}
+#balance>.loading{min-height:112px}
+.balance-head,.balance-caption,.balance-values,.balance-actions,.balance-line,.balance-name,.balance-trash span{display:flex;align-items:center;gap:8px}
+.balance-head{justify-content:space-between;gap:12px}
+.balance-caption{flex-wrap:wrap;row-gap:2px}
+.balance-caption>.icon,.balance-name small{color:var(--accent)}
+.balance-caption small{margin-left:5px}
+.balance-actions{gap:3px;flex-shrink:0}
+.balance-actions .plain{padding:0 8px}
+.balance-actions .btn{height:32px}
+.balance-drives{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr));gap:14px 0;margin:10px -16px 1px}
+.balance-drive,.balance-trash{padding:0 16px;display:flex;flex-direction:column;align-items:stretch;gap:4px;border-left:1px solid var(--line)}
+.balance-drive:first-child{border:0}
+.balance-values{align-items:baseline;line-height:1.3;gap:5px;flex-wrap:wrap}
+.balance-values b{font-size:13px;margin-right:4px}
+.balance-drives strong{font-size:18px;font-weight:620;letter-spacing:-.3px}
+.balance-bar{background:var(--field);width:100%;height:5px;border-radius:5px;margin:3px 0;overflow:hidden}
+.balance-bar i{background:var(--accent);border-radius:5px;height:100%;display:block}
+.balance-bar.low i{background:var(--amber)}
+.balance-trash{align-items:flex-start;gap:1px;font-size:13px}
+.balance-trash:hover span{color:var(--accent)}
+.balance-trash span{color:var(--muted)}
+#balance>p{margin-top:10px}
+.balance-extra{border-top:1px solid var(--line);margin-top:13px;padding-top:8px}
+.balance-line{min-height:30px}
+.balance-line button{margin-left:auto}
+.balance-row{display:grid;grid-template-columns:minmax(0,1fr) 112px 110px minmax(0,1.5fr) 26px;gap:8px;align-items:center;min-height:40px;border-top:1px solid var(--hair);font-size:13px;padding:5px 0}
+.balance-note{font-size:12px}
+.balance-name small{flex:none}
+.balance-row .tight{width:26px;height:26px}
+.balance-bin{border-top:1px solid var(--hair);padding-top:9px;margin-top:3px;color:var(--muted);font-size:13px}
+.balance-bin summary{display:flex;align-items:center;gap:6px;cursor:pointer;color:var(--accent)}
+.balance-bin summary::after{content:'﹀';margin-left:auto}
+.balance-bin[open] summary::after{transform:rotate(180deg)}
+.balance-bin .split{padding:4px 0;gap:8px}
+.balance-bin small{white-space:nowrap;flex-shrink:0}
+.balance-foot{display:block;margin-top:7px}
+.live:has(#balance) .metrics{min-height:110px;padding:12px 0}
+@container (max-width:760px){
+  .balance-caption small{margin-left:0;flex-basis:100%}
+  .balance-row{grid-template-columns:minmax(0,1fr) 105px 109px 26px;row-gap:1px}
+  .balance-note{grid-row:2;grid-column:1/4}
+  .balance-row button{grid-column:4;grid-row:1/3}
+}
+@container (max-width:520px){
+  .balance-head{align-items:flex-start;flex-direction:column;gap:6px}
+  .balance-drives{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .balance-trash{border:0}
+}

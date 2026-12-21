@@ -15,6 +15,10 @@ pub struct DirectoryOverview {
     pub skipped_entries: u64,
     pub entries_seen: usize,
     pub allocated_bytes: Option<u64>,
+    pub(crate) logical_bytes: u64,
+    pub(crate) known_bytes: u64,
+    pub(crate) shared: bool,
+    pub(crate) protected_bytes: u64,
     pub location_count: usize,
     pub space: Vec<SpaceRow>,
 }
@@ -33,12 +37,20 @@ impl DirectoryOverview {
 }
 
 pub fn overview(root: &Path, progress: &Progress) -> io::Result<DirectoryOverview> {
+    bounded(root, Budget::DEEP, progress)
+}
+
+pub(super) fn bounded(
+    root: &Path,
+    budget: Budget,
+    progress: &Progress,
+) -> io::Result<DirectoryOverview> {
     let threads = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(4);
     let (summary, coverage) = walk(
         root,
-        Budget::DEEP,
+        budget,
         threads,
         Some(128),
         Selection::Overview,
@@ -54,6 +66,10 @@ pub fn overview(root: &Path, progress: &Progress) -> io::Result<DirectoryOvervie
         skipped_entries: summary.skipped_entries,
         entries_seen: coverage.entries,
         allocated_bytes: coverage.allocation.and_then(|a| a.bytes()),
+        logical_bytes: summary.logical_bytes,
+        known_bytes: coverage.allocation.map_or(0, |a| a.known_bytes),
+        shared: coverage.totals.shared,
+        protected_bytes: summary.protected_bytes,
         location_count: coverage.location_count,
         space: coverage.space,
     })

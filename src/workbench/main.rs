@@ -62,6 +62,8 @@ fn resource(request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         (true, "/core.js") => Some(("text/javascript", include_str!("ui/core.js"))),
         (true, "/charts.js") => Some(("text/javascript", include_str!("ui/charts.js"))),
         (true, "/live.js") => Some(("text/javascript", include_str!("ui/live.js"))),
+        (true, "/balance.js") => Some(("text/javascript", include_str!("ui/balance.js"))),
+        (true, "/balance.css") => Some(("text/css", include_str!("ui/balance.css"))),
         (true, "/space.js") => Some(("text/javascript", include_str!("ui/space.js"))),
         (true, "/review.js") => Some(("text/javascript", include_str!("ui/review.js"))),
         (true, "/review.css") => Some(("text/css", include_str!("ui/review.css"))),

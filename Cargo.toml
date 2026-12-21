@@ -1,6 +1,6 @@
 [package]
 name = "taskfoot"
-version = "0.3.51"
+version = "0.3.52"
 edition = "2024"
 publish = false
 default-run = "taskfoot"
@@ -43,7 +43,7 @@ windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_ProcessS
 webview2-com = "0.39"
 windows-numerics = "0.3"
 windows = { version = "0.62", features = [
-    "Win32_UI_Shell", "Win32_System_Com", "Win32_Graphics_Direct2D",
+    "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com", "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi_Common",
 ] }
 windows-sys = { version = "0.61", features = [

@@ -253,6 +253,7 @@ pub fn dispatch(args: Vec<std::ffi::OsString>) -> i32 {
             0
         }
         Action::Run(label, spec, options) => run(label, spec, options),
+        Action::Space(scope, save) => crate::space::run(scope, save, json),
         Action::Hook(source, bound) => hooks::handle(source, bound),
         Action::Connect(mode) => crate::connect::run(mode, json),
         Action::Locations(options) => locations::run(&options, json),

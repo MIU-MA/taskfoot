@@ -181,6 +181,32 @@ pub fn places() -> ResultData {
         "downloads":downloads(),"profile":std::env::home_dir()}),
     )
 }
+pub fn open_bin() -> Result<(), String> {
+    use windows_sys::{
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        core::w,
+    };
+    // SAFETY: user-initiated navigation to one constant shell namespace.
+    // No arguments, file paths, commands or shell verbs come from the page.
+    unsafe {
+        if CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) < 0 {
+            return Err("无法打开系统回收站".into());
+        }
+        let status = ShellExecuteW(
+            ptr::null_mut(),
+            w!("open"),
+            w!("shell:RecycleBinFolder"),
+            ptr::null(),
+            ptr::null(),
+            SW_SHOWNORMAL,
+        );
+        CoUninitialize();
+        if status as isize <= 32 {
+            return Err("无法打开系统回收站".into());
+        }
+    }
+    Ok(())
+}
 pub fn reveal(path: &Path) -> Result<(), String> {
     let text: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     let fail = "资源管理器无法定位此项";

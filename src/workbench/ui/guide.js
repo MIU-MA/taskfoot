@@ -17,8 +17,8 @@ function welcomeTip(){
 // A guide can open a view or a preview, never a command, scan or file action.
 const guideTopics={
   live:{
-    name:'看内存',title:'谁在占用内存？',
-    steps:['在「实时总览」搜索程序名，例如 Codex。','点开一组进程，看每个进程用了多少内存。','观察近 60 秒的曲线。短暂上涨很常见，持续上涨才值得跟进。'],
+    name:'看总览',title:boot.platform==='windows'?'空间去哪了？谁在占内存？':'谁在占用内存？',
+    steps:boot.platform==='windows'?['点「查找增长」，只读抽查近期应用、临时目录和常用缓存。首次记录只说明当前大小。','在同一范围点「复测」。对照盘符余量和回收站，点右侧箭头查看目录。移入回收站仍会占用原盘。','下方可搜进程名或 PID，展开进程组，观察近 60 秒的内存曲线。']:['在「实时总览」搜索程序名，例如 Codex。','点开一组进程，看每个进程用了多少内存。','观察近 60 秒的曲线。短暂上涨很常见，持续上涨才值得跟进。'],
     target:'去搜索进程',symbol:'search'
   },
   disk:{
@@ -101,6 +101,8 @@ Object.assign(actions,{
 function tourSteps(){
   switch(ui.page){
     case 'live':return [
+      ['#balance .balance-actions','找出哪里变大了','点「查找增长」记下常用位置，或选择具体目录。等安装或构建结束，点「复测」看变化。'],
+      ['#balance .balance-trash','核对回收站','移入回收站仍会占用原盘。点这里打开系统回收站，检查原位置和删除时间。'],
       ['#live-tools .tabs','缩小范围','只关心 Codex 或 Orca？选「AI 助手」就能先看这一类。'],
       ['#live-tools .search','找一个程序','输入程序名或进程编号。清空搜索框就能回到当前分类。'],
       ['#live-cols [data-id=bytes]','看谁占得多','点「驻留内存」排序，再点进程组展开。看近 60 秒的变化，留意内存有没有回落。']
