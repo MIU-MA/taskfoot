@@ -25,6 +25,17 @@
 .balance-extra{border-top:1px solid var(--line);margin-top:13px;padding-top:8px}
 .balance-line{min-height:30px}
 .balance-line button{margin-left:auto}
+.balance-caches{margin-bottom:6px}
+.measured-cache{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:12px;row-gap:3px;border-top:1px solid var(--hair);padding:9px 0;font-size:13px}
+.measured-cache:nth-child(2){background:color-mix(in srgb,var(--accent) 6%,transparent);border:0;border-radius:9px;margin:3px 0 6px;padding:11px 13px}
+.cache-facts,.cache-route{display:flex;align-items:center;gap:10px;flex-wrap:wrap;row-gap:2px}
+.cache-facts strong{font-size:15px;font-weight:650}
+.cache-facts small{border-left:1px solid var(--line);padding-left:10px}
+.cache-route,.cache-advice{grid-column:1}
+.cache-route{flex-wrap:nowrap;gap:6px;color:var(--accent);font-size:12px;user-select:text}
+.cache-route bdi{overflow-wrap:anywhere}
+.cache-route .icon{flex-shrink:0}
+.measured-cache button{grid-column:2;grid-row:1/4}
 .balance-row{display:grid;grid-template-columns:minmax(0,1fr) 112px 110px minmax(0,1.5fr) 26px;gap:8px;align-items:center;min-height:40px;border-top:1px solid var(--hair);font-size:13px;padding:5px 0}
 .balance-note{font-size:12px}
 .balance-name small{flex:none}
@@ -44,6 +55,10 @@
   .balance-row button{grid-column:4;grid-row:1/3}
 }
 @container (max-width:520px){
+  .balance-line{flex-wrap:wrap;row-gap:2px}
+  .balance-caches .balance-line small{order:3;flex-basis:100%}
+  .cache-advice,.cache-route{grid-column:1/-1}
+  .measured-cache button{grid-row:1}
   .balance-head{align-items:flex-start;flex-direction:column;gap:6px}
   .balance-drives{grid-template-columns:repeat(2,minmax(0,1fr))}
   .balance-trash{border:0}

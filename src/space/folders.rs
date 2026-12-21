@@ -3,6 +3,9 @@ use std::cmp::Reverse;
 
 #[derive(Default, Serialize)]
 pub(super) struct Coverage {
+    pub cache_dirs: usize,
+    pub cache_deferred: usize,
+    pub cache_omitted: usize,
     pub inspected: usize,
     pub skipped: usize,
     pub deferred: usize,
@@ -93,7 +96,14 @@ fn compare(old: Option<&Memo>, now: &Memo) -> (&'static str, Option<i128>) {
 }
 
 impl Sampler<'_> {
-    fn add(&mut self, memo: Memo, path: Option<PathBuf>, protected: u64, warnings: Vec<String>) {
+    fn add(
+        &mut self,
+        mut memo: Memo,
+        path: Option<PathBuf>,
+        protected: u64,
+        warnings: Vec<String>,
+        caches: disk::cache::Catalog,
+    ) {
         let prev = self.old.and_then(|p| {
             p.folders
                 .iter()
@@ -106,7 +116,7 @@ impl Sampler<'_> {
         if !memo.exact {
             self.report.warn("location_partial")
         }
-        self.report.locations.push(Location {
+        let row = Location {
             kind: memo.kind,
             name: memo.name.clone(),
             state,
@@ -126,7 +136,11 @@ impl Sampler<'_> {
             ),
             warnings,
             path,
-        });
+        };
+        if !caches.rows.is_empty() || caches.omitted > 0 {
+            cache::attach(caches, &mut memo, prev, &row, self.report);
+        }
+        self.report.locations.push(row);
         self.current.folders.push(memo);
     }
 
@@ -177,6 +191,7 @@ impl Sampler<'_> {
                 });
             }
             m.gone = true;
+            m.caches.clear();
             self.current.folders.push(m);
         }
     }
@@ -195,7 +210,13 @@ impl Sampler<'_> {
         if kind == Kind::App && !list.truncated && list.children.len() <= 4096 {
             self.current.local_ids = list.children.iter().map(|c| c.id).collect();
         }
-        let previous: HashSet<_> = self.previous(kind).map(|m| m.name.as_str()).collect();
+        // A deep cache write need not update its application's top-level
+        // modification time. Prefer revisiting a known large cache while
+        // still reserving slots for newly created locations.
+        let previous: std::collections::HashMap<_, _> = self
+            .previous(kind)
+            .map(|m| (m.name.as_str(), m.largest_cache()))
+            .collect();
         let old_ids: HashSet<_> = self
             .old
             .into_iter()
@@ -220,22 +241,24 @@ impl Sampler<'_> {
             {
                 continue;
             }
-            let tracked = previous.contains(c.name.as_str());
+            let tracked = previous.get(c.name.as_str());
             let appeared = kind == Kind::App && !old_ids.is_empty() && !old_ids.contains(&c.id);
-            if !tracked && !appeared && kind == Kind::App && c.created < week_ago {
+            if tracked.is_none() && !appeared && kind == Kind::App && c.created < week_ago {
                 continue;
             }
             let recent = c.created.max(c.modified);
-            let priority = if appeared {
+            let priority = if tracked.is_some_and(|b| b.is_some()) && !appeared {
+                4
+            } else if appeared {
                 3
-            } else if tracked {
+            } else if tracked.is_some() {
                 2
             } else if c.created >= week_ago {
                 1
             } else {
                 0
             };
-            candidates.push((Reverse((priority, recent)), c));
+            candidates.push((Reverse((priority, tracked.copied().flatten(), recent)), c));
         }
         drop(previous);
         candidates.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
@@ -246,7 +269,7 @@ impl Sampler<'_> {
         // is full. Repeated pip-* and random scratch names share a slot.
         let mut overflow = vec![];
         let mut tracked = 0;
-        for (Reverse((priority, _)), c) in candidates {
+        for (Reverse((priority, _, _)), c) in candidates {
             let prefix = c
                 .name
                 .split(['-', '_'])
@@ -268,11 +291,12 @@ impl Sampler<'_> {
                 parent: Some(list.parent),
                 id: c.id,
             };
-            if repeat || priority == 2 && tracked >= cap / 2 {
+            let revisiting = matches!(priority, 2 | 4);
+            if repeat || revisiting && tracked >= cap / 2 {
                 overflow.push(job);
                 continue;
             }
-            if priority == 2 {
+            if revisiting {
                 tracked += 1
             }
             jobs.push(job);
@@ -337,10 +361,12 @@ impl Sampler<'_> {
                 exact: scan.complete && scan.allocated_bytes.is_some(),
                 gone: false,
                 shared: scan.shared,
+                caches: vec![],
             },
             Some(t.path.clone()),
             scan.protected_bytes,
             scan.warnings,
+            scan.caches,
         );
         if manual {
             let watch: HashSet<_> = self
@@ -369,10 +395,12 @@ impl Sampler<'_> {
                         gone: false,
                         shared: row.protected_by_reason.contains_key("shared_file")
                             || row.warnings.contains(&"shared_file"),
+                        caches: vec![],
                     },
                     (row.kind == "directory").then(|| t.path.join(&row.path)),
                     row.protected_bytes(),
                     row.warnings.iter().map(|s| s.to_string()).collect(),
+                    disk::cache::Catalog::default(),
                 );
             }
         }
@@ -488,6 +516,7 @@ pub(super) fn collect(
         s.report.recycled = Some(items);
     }
     active::mark(&mut s.report.locations);
+    cache::finish(s.report);
     s.report.locations.sort_by_key(|row| {
         let order = match row.state {
             _ if row.kind == Kind::Folder => 0,

@@ -183,6 +183,7 @@ mod tests {
             exact: true,
             shared: false,
             gone: false,
+            caches: vec![],
         };
         let check = |m: &Memo, deleted, size, copies, partial| {
             let mut bin = Recycled {

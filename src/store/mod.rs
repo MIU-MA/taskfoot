@@ -165,7 +165,7 @@ impl StateDir {
     pub(crate) fn publish_bytes(&self, name: &str, data: &[u8], replace: bool) -> io::Result<()> {
         let replace_allowed = match self.path.file_name().and_then(|n| n.to_str()) {
             Some("connections") => name.starts_with("orca-") && name.ends_with(".json"),
-            Some("space") => name == "observations.json",
+            Some("space") => name == crate::space::JOURNAL_FILE,
             _ => false,
         };
         if !disk::valid_location(name) || replace && !replace_allowed {

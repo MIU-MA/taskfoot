@@ -181,6 +181,8 @@ impl Pending {
 
 #[derive(Default)]
 struct Service {
+    #[cfg(windows)]
+    cache_targets: HashMap<Uuid, taskfoot::space::CacheTarget>,
     browse: Option<Arc<Browse>>,
     basket: super::basket::Basket,
     revision: String,
@@ -202,7 +204,14 @@ impl Service {
                     "folder" => Scope::Folder(string(&data, "root")?.into()),
                     _ => return Err(BAD.into()),
                 };
-                Ok(observe(scope, true, p)?.workbench())
+                Ok(observe(scope, true, p)?.into_workbench(&mut self.cache_targets))
+            }
+            #[cfg(windows)]
+            "reveal_cache" => {
+                let key = parse_id(std::ffi::OsStr::new(string(&data, "key")?)).ok_or(BAD)?;
+                let target = self.cache_targets.get(&key).ok_or(CHANGED)?;
+                target.locate(platform::reveal)?;
+                Ok(Value::Null)
             }
             #[cfg(windows)]
             "open_bin" => {

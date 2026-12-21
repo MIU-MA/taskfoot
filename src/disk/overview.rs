@@ -9,6 +9,7 @@ use std::{
 };
 
 pub struct DirectoryOverview {
+    pub(crate) caches: super::cache::Catalog,
     pub root_id: DirectoryId,
     pub complete: bool,
     pub warnings: Vec<Warning>,
@@ -37,13 +38,14 @@ impl DirectoryOverview {
 }
 
 pub fn overview(root: &Path, progress: &Progress) -> io::Result<DirectoryOverview> {
-    bounded(root, Budget::DEEP, progress)
+    bounded(root, Budget::DEEP, progress, false)
 }
 
 pub(super) fn bounded(
     root: &Path,
     budget: Budget,
     progress: &Progress,
+    caches: bool,
 ) -> io::Result<DirectoryOverview> {
     let threads = std::thread::available_parallelism()
         .map_or(1, usize::from)
@@ -53,13 +55,14 @@ pub(super) fn bounded(
         budget,
         threads,
         Some(128),
-        Selection::Overview,
+        Selection::Overview { caches },
         Some(progress),
     )?;
     if progress.cancelled() {
         return Err(io::ErrorKind::Interrupted.into());
     }
     Ok(DirectoryOverview {
+        caches: coverage.caches,
         root_id: coverage.root,
         complete: summary.complete,
         warnings: summary.warnings,

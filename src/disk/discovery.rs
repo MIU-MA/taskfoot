@@ -89,5 +89,5 @@ pub(crate) fn measure(
     budget: Budget,
     progress: &Progress,
 ) -> io::Result<DirectoryOverview> {
-    overview::bounded(path, budget, progress)
+    overview::bounded(path, budget, progress, true)
 }

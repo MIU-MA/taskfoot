@@ -4,7 +4,7 @@ use super::*;
 use crate::store::StateDir;
 use sha2::{Digest, Sha256};
 
-const FILE: &str = "observations.json";
+const LEGACY: &str = "observations.json";
 const MAX: usize = 2 * 1024 * 1024;
 const FOLDERS: usize = 8;
 
@@ -38,28 +38,37 @@ pub(super) fn key(scope: &Scope) -> io::Result<String> {
 
 fn load(dir: &StateDir) -> io::Result<Journal> {
     let home = disk::directory_id(&dir.path)?;
-    let data: Journal = match dir.read_limited(FILE, MAX) {
-        Ok(data) => data,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Ok(Journal {
-                schema_version: 1,
-                home,
-                points: vec![],
-            });
-        }
+    // v0.352 denies unknown fields. Import it lazily while holding the
+    // usual revision checks, and never write a new schema into its file.
+    // A present but invalid v2 must not silently fall back to an older view.
+    let (mut data, version): (Journal, _) = match dir.read_limited(JOURNAL_FILE, MAX) {
+        Ok(data) => (data, JOURNAL_VERSION),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => match dir.read_limited(LEGACY, MAX) {
+            Ok(data) => (data, 1),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(Journal {
+                    schema_version: JOURNAL_VERSION,
+                    home,
+                    points: vec![],
+                });
+            }
+            Err(e) => return Err(e),
+        },
         Err(e) => return Err(e),
     };
     let mut keys = HashSet::new();
-    if data.schema_version != 1
+    if data.schema_version != version
         || data.home != home
         || data.points.len() > FOLDERS + 2
-        || data
-            .points
-            .iter()
-            .any(|p| !keys.insert(&p.key) || !valid(p))
+        || data.points.iter().any(|p| {
+            !keys.insert(&p.key)
+                || !valid(p)
+                || version == 1 && p.folders.iter().any(|f| !f.caches.is_empty())
+        })
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    data.schema_version = JOURNAL_VERSION;
     Ok(data)
 }
 
@@ -82,6 +91,7 @@ fn valid(p: &Point) -> bool {
                 && r.name != "."
                 && r.name != ".."
                 && r.id.file_id != [0; 16]
+                && cache::valid(r)
                 && locations.insert((r.kind, &r.name))
         })
 }
@@ -121,5 +131,5 @@ pub(super) fn record(point: Point, expected: Option<Uuid>) -> io::Result<()> {
     if bytes.len() > MAX {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    dir.publish_bytes(FILE, &bytes, true)
+    dir.publish_bytes(JOURNAL_FILE, &bytes, true)
 }

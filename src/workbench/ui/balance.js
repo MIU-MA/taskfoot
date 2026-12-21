@@ -1,6 +1,6 @@
 'use strict';
 // One observation at a time. The two-second process clock never starts a disk walk.
-const balance={data:null,mode:'drives',root:null,job:null,more:false,folded:false,error:''};
+const balance={data:null,mode:'drives',root:null,job:null,more:false,cacheMore:false,folded:false,error:''};
 const balanceTime=t=>new Date(t).toLocaleTimeString('zh-CN',{hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'});
 const balanceStamp=t=>new Date(t).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
 const balanceChange=value=>value==null?'暂无对比':value===0?'无变化':(value>0?'增加 ':'减少 ')+size(Math.abs(value));
@@ -28,6 +28,7 @@ async function measureBalance(mode,root=null){
     balance.mode=mode;
     balance.root=root;
     balance.more=false;
+    balance.cacheMore=false;
     balance.folded=false;
   }catch(error){
     if(balance.job===job&&epoch===ui.epoch)balance.error=error.message||'未能读取空间';
@@ -52,6 +53,41 @@ function balanceRow(r,i){
     ${link?btn('balanceOpen','查看目录明细','right','plain tight',String(i)):''}
   </div>`;
 }
+function cacheRoute(c){
+  const drive=c.drive?c.drive+' 盘 · ':'';
+  const origin=c.kind==='temp'?'临时目录 / ':c.kind==='app'?'应用 / ':'';
+  return drive+origin+c.location+(c.path==='.'?'':' / '+c.path);
+}
+function measuredCache(c){
+  const shift=({first_seen:'首次看到',no_baseline:'上次不可比',partial:'未量完',replaced:'位置已换',reappeared:'重新出现',shared:'含共享文件',protected:'受保护'})[c.state]??balanceChange(c.change_bytes);
+  const tone=c.change_bytes>0?'warning':c.change_bytes<0?'positive':'muted';
+  const previous=c.previous_allocated_bytes==null?'':size(c.previous_allocated_bytes)+' → ';
+  const current=c.allocated_bytes==null?'':size(c.allocated_bytes);
+  const root=c.root_change_bytes!=null&&c.path!=='.'?'上层合计'+balanceChange(c.root_change_bytes):'';
+  const route=cacheRoute(c);
+  const chars=Array.from(route);
+  const path=chars.length>68&&!balance.cacheMore?chars.slice(0,20).join('')+'…'+chars.slice(-46).join(''):route;
+  const reveal=c.key&&!balance.job?btn('revealMeasuredCache','在资源管理器中定位此缓存目录','find','tight',c.key,'定位'):'';
+  return `<div class="measured-cache">
+    <div class="cache-facts"><b>${esc(c.tool)} 缓存</b><strong class="${tone}">${esc(shift)}</strong>
+      <span>${previous}${current}</span>${root?`<small>${root}</small>`:''}</div>
+    <div class="cache-route" title="${esc(route)}">${icon('folder',14)}<bdi>${esc(path)}</bdi></div>
+    <small class="cache-advice">${esc(c.advice)}</small>${reveal}
+  </div>`;
+}
+function measuredCaches(d){
+  const rows=d.caches||[];
+  if(!rows.length)return '';
+  const count=d.coverage.cache_dirs;
+  const more=rows.length>1||Array.from(cacheRoute(rows[0])).length>68;
+  const label=balance.cacheMore?'收起缓存':rows.length>1?'展开 '+num(rows.length)+' 处':'完整路径';
+  const limit=d.coverage.cache_deferred?' · '+num(d.coverage.cache_deferred)+' 处未留对比记录':'';
+  return `<div class="balance-caches">
+    <div class="balance-line"><b>缓存变化</b><small>按目录名识别 ${num(count)} 处 · 已计入上层目录${limit}</small>
+    ${more?action('balanceCaches',label,balance.cacheMore?'up':'down','plain tight'):''}</div>
+    ${(balance.cacheMore?rows:rows.slice(0,1)).map(measuredCache).join('')}
+  </div>`;
+}
 function balanceDetails(d){
   const recycling=d.recycled;
   const visible=d.locations.filter(r=>r.allocated_bytes!==0||r.previous_allocated_bytes||r.state!=='first_seen');
@@ -63,12 +99,13 @@ function balanceDetails(d){
       ${(recycling?.items||[]).map(r=>`<div class="split"><span class="ellipsis" title="${esc(r.name)}">${esc(r.name)}${r.possible_match?' · 可能对应原记录':''}</span><small>${r.deleted_at_ms?balanceStamp(r.deleted_at_ms):''}　${size(r.logical_bytes)}</small></div>`).join('')}
       <p>最多列出 5 项，大小按文件长度。移入回收站仍占用原盘。</p></details>`;
   return `<div class="balance-extra">
+    ${measuredCaches(d)}
     <div class="balance-line"><b>${heading}</b><small>${note}${extra}</small>
       ${d.locations.length>Math.min(visible.length,3)?action('balanceMore',balance.more?'收起':'全部 '+d.locations.length+' 项',balance.more?'up':'down','plain tight'):''}
     </div>
     ${rows.map(r=>balanceRow(r,d.locations.indexOf(r))).join('')||'<div class="muted">本次抽查暂无可展示的目录。</div>'}
     ${recycling?.matched||recycling?.partial?bin:''}
-    <small class="balance-foot">${esc(d.summary)} 目录按分配量计算，盘符余量也受其他程序影响。</small>
+    <small class="balance-foot">${d.caches?.[0]?.state==='grown'?'':esc(d.summary)} 目录按分配量计算，盘符余量也受其他程序影响。</small>
   </div>`;
 }
 function paintBalance(){
@@ -99,7 +136,8 @@ function paintBalance(){
     history_unavailable:'上次记录不可读，原记录已保留',history_write_failed:'本次记录未保存',concurrent_update:'记录已更新，请重试',
     volume_changed:'同盘符卷已更换',scope_limit:'达到时间或条目上限',recycle_partial:'回收站明细不全',
     recycle_unavailable:'回收站汇总不可用',identity_changed:'目录身份变化',location_partial:'部分位置未量完',
-    temp_unavailable:'临时目录无法核对',listing_unavailable:'未能列出全部位置',location_unavailable:'部分位置不可访问'
+    temp_unavailable:'临时目录无法核对',listing_unavailable:'未能列出全部位置',location_unavailable:'部分位置不可访问',
+    cache_limit:'部分缓存超出记录范围，可选择具体目录复测'
   })[key]||'部分读数不可用').join(' · ');
   const main=extra?action('remeasure','复测','refresh','primary'):action('discoverSpace','查找增长','find','primary');
   const secondary=extra?
@@ -122,6 +160,10 @@ Object.assign(actions,{
   discoverSpace(){return measureBalance('discover')},
   remeasure(){return measureBalance(balance.mode,balance.root)},
   balanceMore(){balance.more=!balance.more;paintBalance()},
+  balanceCaches(){balance.cacheMore=!balance.cacheMore;paintBalance()},
+  revealMeasuredCache(key){
+    if(!balance.job&&balance.data?.caches?.some(c=>c.key===key))return request('reveal_cache',{key});
+  },
   balanceCompact(){balance.folded=!balance.folded;paintBalance()},
   balanceBin(){return request('open_bin')},
   balanceStop(){if(balance.job)return request('cancel',balance.job.id)},

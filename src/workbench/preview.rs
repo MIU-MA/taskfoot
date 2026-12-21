@@ -54,6 +54,31 @@ pub fn test_folder() -> Option<PathBuf> {
     }
     Some(here)
 }
+
+// Only the balance fixture on the private desktop. Use the actual storage
+// baseline and keep a new file alive through both UI observations. Windows
+// removes just that file on handle close, including after an early return.
+fn grow_fixture(cwd: &std::path::Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use taskfoot::{disk, space};
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
+    let scratch = cwd.join("scratch");
+    if disk::directory_id(&scratch)? != disk::directory_id(&env::temp_dir())? {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let path = scratch.join("Studio/motion/demo/node_modules/.cache/webpack");
+    let pinned =
+        disk::selection::directory(&path, disk::directory_id(&path)?).map_err(io::Error::other)?;
+    space::observe(space::Scope::Discover, true, &disk::Progress::default())
+        .map_err(io::Error::other)?;
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(pinned.path().join("growth.pack"))?;
+    file.set_len(8 << 20)?;
+    Ok(file)
+}
 // Keep the controller outside the tao event loop. The child runs on a
 // separate non-input desktop, except for the test that needs Explorer.
 pub fn exercise(suite: &str, keep: bool) -> io::Result<()> {
@@ -91,6 +116,9 @@ pub fn exercise(suite: &str, keep: bool) -> io::Result<()> {
     fs::create_dir(&home)?;
     let profile = (suite != "home")
         .then(|| browser_data::Profile::new(&state))
+        .transpose()?;
+    let _growth = (suite == "balance")
+        .then(|| grow_fixture(&cwd))
         .transpose()?;
     let args = format!("taskfoot-gui.exe --internal-check-ui {suite}");
     let (child, _) = test_desktop::launch(

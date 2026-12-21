@@ -74,7 +74,7 @@ impl Fixture {
         self.call(Some(&self.input), &[], 0)
     }
     fn journal(&self) -> PathBuf {
-        self.local.join("TaskFoot/space/observations.json")
+        self.local.join("TaskFoot/space/observations-v2.json")
     }
     fn write(&self, dir: &Path, name: &str, mb: u64) -> PathBuf {
         assert!(dir.starts_with(&self.base));
@@ -101,6 +101,261 @@ fn named<'a>(report: &'a Value, name: &str) -> &'a Value {
         .iter()
         .find(|row| row["name"] == name)
         .unwrap()
+}
+fn cache<'a>(report: &'a Value, tool: &str) -> &'a Value {
+    report["caches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["tool"] == tool)
+        .unwrap_or_else(|| panic!("missing {tool}: {report}"))
+}
+
+#[test]
+fn nested_cache_growth_survives_a_flat_app_total_and_read_only_retests() {
+    let f = Fixture::new();
+    let app = f.local.join("Studio");
+    let nested = "motion/内部 project/node_modules/.cache/webpack";
+    let webpack = app.join(nested);
+    f.write(&webpack, "0.pack", 4);
+    f.write(&app, "motion/内部 project/node_modules/.vite/deps/a.bin", 2);
+    let old = f.write(&app, "runtime/out.bin", 8);
+    let first = f.call(None, &["--discover"], 0);
+    assert_eq!(first["coverage"]["cache_dirs"], 2);
+    assert_eq!(cache(&first, "Webpack")["state"], "first_seen");
+    assert!(cache(&first, "Webpack")["change_bytes"].is_null());
+    let saved = fs::read(f.journal()).unwrap();
+    let raw = std::str::from_utf8(&saved).unwrap();
+    assert!(!raw.contains("内部 project") && !raw.contains("webpack"));
+    fs::rename(old, f.base.join("other.bin")).unwrap();
+    f.write(&webpack, "1.pack", 8);
+    for _ in 0..2 {
+        let report = f.call(None, &["--discover", "--read-only"], 0);
+        assert_eq!(named(&report, "Studio")["change_bytes"], 0);
+        assert_eq!(report["saved"], false);
+        assert_eq!(fs::read(f.journal()).unwrap(), saved);
+        assert!(report["summary"].as_str().unwrap().contains("Webpack"));
+        let row = &report["caches"][0];
+        assert_eq!(row["location"], "Studio");
+        assert_eq!(row["tool"], "Webpack");
+        assert_eq!(row["path"], nested);
+        assert_eq!(row["state"], "grown");
+        assert_eq!(row["previous_allocated_bytes"], 4 * MIB);
+        assert_eq!(row["allocated_bytes"], 12 * MIB);
+        assert_eq!(row["root_change_bytes"], 0);
+        assert_eq!(row["change_bytes"], 8 * MIB);
+        assert!(row.get("key").is_none());
+        assert_eq!(cache(&report, "Vite")["change_bytes"], 0);
+    }
+    assert_eq!(
+        cache(&f.call(None, &["--discover"], 0), "Webpack")["change_bytes"],
+        8 * MIB
+    );
+    assert_eq!(
+        cache(&f.call(None, &["--discover"], 0), "Webpack")["state"],
+        "unchanged"
+    );
+}
+
+#[test]
+fn nested_tool_cache_wins_over_generic_container_and_keeps_a_retest_slot() {
+    let f = Fixture::new();
+    let relative = "Cache/projects/demo/node_modules/.cache/webpack";
+    let owner = f.local.join("Studio");
+    f.write(&owner, "Cache/other.bin", 6);
+    f.write(&owner.join(relative), "0.pack", 2);
+    let first = f.call(None, &["--discover"], 0);
+    assert_eq!(first["coverage"]["cache_dirs"], 1);
+    let row = cache(&first, "Webpack");
+    assert_eq!(row["path"], relative);
+    assert_eq!(row["allocated_bytes"], 2 * MIB);
+    assert!(row["drive"].is_string());
+    f.write(&owner.join(relative), "1.pack", 5);
+    for app in 0..6 {
+        f.write(&f.local, &format!("other-{app}/runtime.bin"), 1);
+    }
+    let next = f.call(None, &["--discover"], 0);
+    assert_eq!(next["coverage"]["inspected"], 4);
+    assert_eq!(cache(&next, "Webpack")["change_bytes"], 5 * MIB);
+    assert_eq!(named(&next, "Studio")["allocated_bytes"], 13 * MIB);
+}
+
+#[test]
+fn cache_comparisons_are_scoped_to_the_exact_directory_and_spelling() {
+    let f = Fixture::new();
+    f.write(&f.input, "a/.CACHE/WEBPACK/a.pack", 1);
+    f.write(&f.input, "b/.cache/webpack/b.pack", 3);
+    f.write(&f.input, "b/.cache/babel-loader/demo", 2);
+    f.write(&f.input, "c/.next/cache/images/x.bin", 4);
+    f.write(&f.input, "d/packs/webpack/not-a-cache.bin", 1);
+    let first = f.folder();
+    assert_eq!(first["coverage"]["cache_dirs"], 4);
+    assert_eq!(cache(&first, "Next.js")["allocated_bytes"], 4 * MIB);
+    assert_eq!(cache(&first, "Babel")["allocated_bytes"], 2 * MIB);
+    let added = f.write(&f.input, "a/.CACHE/WEBPACK/extra.pack", 5);
+    f.write(&f.input, "new/.pytest_cache/q.bin", 7);
+    let second = f.folder();
+    assert_eq!(second["caches"][0]["path"], "a/.CACHE/WEBPACK");
+    assert_eq!(second["caches"][0]["change_bytes"], 5 * MIB);
+    assert_eq!(cache(&second, "pytest")["state"], "first_seen");
+    assert!(cache(&second, "pytest")["change_bytes"].is_null());
+    fs::rename(added, f.base.join("moved.pack")).unwrap();
+    let third = f.folder();
+    assert_eq!(third["caches"][0]["change_bytes"], -5_242_880);
+    let direct = f.call(Some(&f.input.join("a/.CACHE/WEBPACK")), &[], 0);
+    assert_eq!(cache(&direct, "Webpack")["path"], ".");
+    assert!(cache(&direct, "Webpack")["change_bytes"].is_null());
+    let parent = f.call(Some(&f.input.join("b/.cache")), &[], 0);
+    assert_eq!(parent["coverage"]["cache_dirs"], 2);
+    assert_eq!(cache(&parent, "Webpack")["path"], "webpack");
+}
+
+#[test]
+fn cache_status_rejects_shared_protected_replaced_and_partial_observations() {
+    let f = Fixture::new();
+    let link_source = f.write(&f.input, "pkg/.cache/webpack/a.pack", 3);
+    f.write(&f.input, "pkg/node_modules/.vite/deps/ok.bin", 1);
+    f.write(&f.input, "pkg/.parcel-cache/a.bin", 1);
+    f.write(&f.input, ".git/.cache/webpack/secret.bin", 1);
+    assert_eq!(f.folder()["coverage"]["cache_dirs"], 3);
+    fs::hard_link(&link_source, f.base.join("other.pack")).unwrap();
+    f.write(&f.input, "pkg/node_modules/.vite/deps/test.sqlite", 2);
+    fs::rename(f.input.join("pkg/.parcel-cache"), f.base.join("old-parcel")).unwrap();
+    f.write(&f.input, "pkg/.parcel-cache/a.bin", 4);
+    let changed = f.call(Some(&f.input), &[], 4);
+    for (tool, state) in [
+        ("Webpack", "shared"),
+        ("Vite", "protected"),
+        ("Parcel", "replaced"),
+    ] {
+        let r = cache(&changed, tool);
+        assert_eq!(r["state"], state);
+        assert!(r["change_bytes"].is_null() && r["previous_allocated_bytes"].is_null());
+        assert!(r.get("can_delete").is_none());
+    }
+    let link = f.input.join("pkg/.parcel-cache/link");
+    let outside = f.base.join("elsewhere");
+    fs::create_dir(&link).unwrap();
+    f.write(&outside, ".cache/webpack/other.pack", 9);
+    junction::link(&f.base, &link, &outside);
+    let incomplete = f.call(Some(&f.input), &[], 4);
+    assert_eq!(incomplete["coverage"]["cache_dirs"], 3);
+    assert!(
+        incomplete["caches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["state"] == "partial"
+                && c["change_bytes"].is_null()
+                && c["allocated_bytes"].is_null())
+    );
+    fs::remove_dir(&link).unwrap();
+    let next = f.folder();
+    assert!(cache(&next, "Parcel")["change_bytes"].is_null());
+}
+
+#[test]
+fn cache_upgrade_accepts_old_points_and_rejects_invalid_cache_history() {
+    let f = Fixture::new();
+    f.write(&f.local, "pip/Cache/data.bin", 3);
+    f.call(None, &["--discover"], 0);
+    let mut history: Value = serde_json::from_slice(&fs::read(f.journal()).unwrap()).unwrap();
+    assert_eq!(history["schema_version"], 2);
+    history["schema_version"] = Value::from(1);
+    let memo = &mut history["points"][0]["folders"][0];
+    assert!(memo.as_object_mut().unwrap().remove("caches").is_some());
+    let legacy = f.journal().with_file_name("observations.json");
+    let legacy_data = serde_json::to_vec(&history).unwrap();
+    fs::rename(f.journal(), &legacy).unwrap();
+    fs::write(&legacy, &legacy_data).unwrap();
+    f.write(&f.local, "pip/Cache/more.bin", 2);
+    let read = f.call(None, &["--discover", "--read-only"], 0);
+    assert!(!f.journal().exists());
+    assert_eq!(named(&read, "pip 缓存")["change_bytes"], 2 * MIB);
+    let upgrade = f.call(None, &["--discover"], 0);
+    assert_eq!(fs::read(&legacy).unwrap(), legacy_data);
+    assert_eq!(named(&upgrade, "pip 缓存")["change_bytes"], 2 * MIB);
+    assert_eq!(cache(&upgrade, "pip")["state"], "first_seen");
+    assert!(cache(&upgrade, "pip")["change_bytes"].is_null());
+    let mut history: Value = serde_json::from_slice(&fs::read(f.journal()).unwrap()).unwrap();
+    history["points"][0]["folders"][0]["caches"][0]["key"] = Value::from("../not-a-digest");
+    let invalid = serde_json::to_vec(&history).unwrap();
+    fs::write(f.journal(), &invalid).unwrap();
+    let outcome = f.call(None, &["--discover"], 4);
+    assert_eq!(outcome["saved"], false);
+    assert_eq!(fs::read(f.journal()).unwrap(), invalid);
+    assert_eq!(fs::read(&legacy).unwrap(), legacy_data);
+}
+
+#[test]
+fn cache_reveal_only_accepts_current_verified_directories() {
+    use taskfoot::space::{Scope, observe};
+    let f = Fixture::new();
+    let nested = f.input.join("a/node_modules/.cache/webpack");
+    f.write(&nested, "0.pack", 1);
+    let mut targets = std::collections::HashMap::new();
+    let read = || {
+        observe(
+            Scope::Folder(f.input.clone()),
+            false,
+            &disk::Progress::default(),
+        )
+        .unwrap()
+    };
+    let display = read().into_workbench(&mut targets);
+    let key = Uuid::parse_str(cache(&display, "Webpack")["key"].as_str().unwrap()).unwrap();
+    let locate = |p: &Path| {
+        assert_eq!(p, nested);
+        Ok(())
+    };
+    targets[&key].locate(locate).unwrap();
+    fs::rename(&nested, f.base.join("former")).unwrap();
+    fs::create_dir(&nested).unwrap();
+    assert!(
+        targets[&key]
+            .locate::<()>(|_| panic!("opened replacement"))
+            .is_err()
+    );
+    read().into_workbench(&mut targets);
+    assert_eq!(targets.len(), 1);
+    assert!(!targets.contains_key(&key));
+}
+
+#[test]
+fn large_cache_catalog_is_bounded_and_comparable_across_retests() {
+    let f = Fixture::new();
+    for i in 0..72 {
+        fs::create_dir_all(f.input.join(format!("package-{i}/__pycache__"))).unwrap();
+    }
+    f.write(&f.input, "z/node_modules/.cache/webpack/data.bin", 5);
+    let first = f.folder();
+    assert_eq!(first["coverage"]["cache_dirs"], 73);
+    assert_eq!(first["coverage"]["cache_deferred"], 9);
+    assert_eq!(first["caches"].as_array().unwrap().len(), 12);
+    assert_eq!(cache(&f.folder(), "Webpack")["change_bytes"], 0);
+    assert_eq!(cache(&f.folder(), "Webpack")["change_bytes"], 0);
+    let history: Value = serde_json::from_slice(&fs::read(f.journal()).unwrap()).unwrap();
+    assert_eq!(
+        history["points"][0]["folders"][0]["caches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        64
+    );
+    for i in 72..150 {
+        fs::create_dir_all(f.input.join(format!("package-{i}/__pycache__"))).unwrap();
+    }
+    f.write(&f.input, "z/node_modules/.cache/webpack/new.bin", 1);
+    let limited = f.call(Some(&f.input), &[], 4);
+    assert_eq!(limited["coverage"]["cache_omitted"], 22);
+    assert_eq!(cache(&limited, "Webpack")["change_bytes"], MIB);
+    assert!(
+        limited["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w == "cache_limit")
+    );
 }
 #[test]
 fn volume_only_first_read_and_read_only_do_not_invent_history() {

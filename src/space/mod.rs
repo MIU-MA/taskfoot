@@ -1,6 +1,8 @@
 //! A user-triggered, bounded comparison. Drive, shell and NTFS observations
 //! have different semantics. No summing across scopes or guessing writers.
 mod active;
+mod cache;
+pub use cache::Target as CacheTarget;
 mod folders;
 mod journal;
 mod recycle;
@@ -19,6 +21,10 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+
+// Also used by the local desktop benchmark to verify its own fresh journal.
+pub const JOURNAL_FILE: &str = "observations-v2.json";
+pub const JOURNAL_VERSION: u8 = 2;
 
 pub enum Scope {
     Drives,
@@ -90,6 +96,8 @@ struct Memo {
     gone: bool,
     #[serde(default)]
     shared: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    caches: Vec<cache::Saved>,
 }
 
 #[derive(Serialize)]
@@ -166,6 +174,7 @@ pub struct Report {
     pub complete: bool,
     drives: Vec<VolumeReading>,
     locations: Vec<Location>,
+    caches: Vec<cache::Reading>,
     recycled: Option<recycle::Recycled>,
     warnings: Vec<&'static str>,
     coverage: folders::Coverage,
@@ -177,6 +186,19 @@ impl Report {
     fn takeaway(&self) -> String {
         if self.scope == "drives" {
             return "想知道哪里变大了，可以抽查应用、缓存和临时目录。".into();
+        }
+        if let Some(c) = self.caches.first().filter(|c| c.state == "grown") {
+            if c.path == "." {
+                return format!("{}{}。{}", c.location, delta(c.change_bytes), c.advice);
+            }
+            return format!(
+                "{} 下的 {} 缓存{}，上层目录合计{}。{}",
+                c.location,
+                c.tool,
+                delta(c.change_bytes),
+                delta(c.root_change_bytes),
+                c.advice
+            );
         }
         let grown = self
             .locations
@@ -227,6 +249,21 @@ impl Report {
         }
         value
     }
+
+    /// Replace the bounded set of reveal targets only on a successful scan.
+    pub fn into_workbench(
+        self,
+        targets: &mut std::collections::HashMap<Uuid, CacheTarget>,
+    ) -> serde_json::Value {
+        let mut value = self.workbench();
+        targets.clear();
+        for (i, row) in self.caches.into_iter().enumerate() {
+            let key = Uuid::new_v4();
+            value["caches"][i]["key"] = serde_json::json!(key);
+            targets.insert(key, row.target);
+        }
+        value
+    }
     fn warn(&mut self, key: &'static str) {
         if !self.warnings.contains(&key) {
             self.warnings.push(key)
@@ -270,6 +307,7 @@ pub fn observe(scope: Scope, save: bool, progress: &Progress) -> Result<Report, 
             .map(|d| d.reading(old, system))
             .collect(),
         locations: vec![],
+        caches: vec![],
         recycled: None,
         warnings: vec![],
         coverage: folders::Coverage::default(),
@@ -344,6 +382,22 @@ fn render(report: &Report) {
     }
     if report.scope != "drives" {
         println!("建议        {}", report.summary);
+    }
+    if !report.caches.is_empty() {
+        println!(
+            "缓存明细    已识别 {} 处，列出 {} 处，大小已包含在上层目录中",
+            report.coverage.cache_dirs,
+            report.caches.len()
+        );
+        for c in &report.caches {
+            c.render();
+        }
+        if report.coverage.cache_deferred > 0 {
+            println!(
+                "            {} 处超出缓存记录上限，可单独选择目录复测",
+                report.coverage.cache_deferred
+            );
+        }
     }
     if !report.locations.is_empty() {
         println!("值得查看    按 NTFS 分配量分别核对，各处可能重叠");
@@ -426,6 +480,7 @@ fn explain(key: &str) -> &'static str {
         "history_unavailable" => "历史无法核验，已保留原记录",
         "history_write_failed" | "concurrent_update" => "未能保存，请重试",
         "scope_limit" => "达到抽查预算",
+        "cache_limit" => "部分缓存超出记录范围，请选择具体目录复测",
         "identity_changed" => "位置身份发生变化",
         _ => "部分位置不可比或无法完整读取",
     }

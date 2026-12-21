@@ -38,6 +38,7 @@ pub const HELP: &str = " · Windows 任务内存与磁盘追踪
   taskfoot quarantine <run-id> --confirm <token> [--json]
   taskfoot restore <run-id> --confirm <token> [--json]
 space 比较本机固定盘余量和回收站。--discover 抽查近期应用、临时目录和常用缓存，--root 复测自选目录。
+两种目录检查都会自动对比已识别的深层缓存，列出具体相对路径。首次看到时只记录当前大小。
 默认在本机更新同范围的上次读数。--read-only 只对比，不写入。不会删除文件或启动其他应用。
 review 检查 Git、缓存特征和文件共享冲突，只读。plan 预览每处确认码。
 worktrees 只读体检 Git 工作树、本地分支落后/已合入状态与跨工作树重复构建缓存，不联网也不删除。

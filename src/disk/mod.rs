@@ -1,3 +1,4 @@
+pub(crate) mod cache;
 pub(crate) mod discovery;
 mod ecology;
 mod identity;
@@ -216,7 +217,7 @@ enum Selection<'a> {
     Ranking,
     Allocated,
     Interactive,
-    Overview,
+    Overview { caches: bool },
     Track(&'a [(DirectoryId, &'a str)], bool),
     Layout,
     Run([DirectoryId; 3], usize),
@@ -225,7 +226,7 @@ impl Selection<'_> {
     fn allocated(self) -> bool {
         matches!(
             self,
-            Self::Allocated | Self::Interactive | Self::Overview | Self::Track(_, true)
+            Self::Allocated | Self::Interactive | Self::Overview { .. } | Self::Track(_, true)
         )
     }
 }
@@ -297,6 +298,7 @@ fn observed(
 }
 
 struct Coverage {
+    caches: cache::Catalog,
     insights: Insights,
     root: DirectoryId,
     allocation: Option<Allocation>,
@@ -361,6 +363,7 @@ impl Notes {
 }
 
 struct Frame {
+    cache: Option<cache::Slot>,
     product: Option<usize>,
     ecology: ecology::Kind,
     dir: Node,
@@ -391,6 +394,7 @@ struct File {
 // records separately from empty hash slots.
 #[derive(Default)]
 struct Index {
+    caches: cache::Catalog,
     products: review::Catalog,
     files: identity::Table<File>,
     classes: Classes,
@@ -424,6 +428,7 @@ impl Classes {
 }
 
 struct Scan<'a> {
+    cache_root: Option<String>,
     interactive: bool,
     overview: bool,
     progress: Option<&'a Progress>,
@@ -478,9 +483,10 @@ fn walk(
     if budget.max_entries > u32::MAX as usize / 2 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let state = Scan {
+    let mut state = Scan {
         interactive: matches!(selection, Selection::Interactive),
-        overview: matches!(selection, Selection::Overview),
+        overview: matches!(selection, Selection::Overview { .. }),
+        cache_root: None,
         progress,
         run_file_limit: match selection {
             Selection::Run(_, limit) => Some(limit),
@@ -518,6 +524,18 @@ fn walk(
         ecology::Kind::Other
     };
     let mut frame = state.frame(root.node, ".".to_owned(), group, &mut totals, ecology);
+    if matches!(selection, Selection::Overview { caches: true }) {
+        let leaf = |p: &Path| {
+            p.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase()
+        };
+        let parent = root.path.parent().map(leaf).unwrap_or_default();
+        let name = leaf(&root.path);
+        frame.cache = state.cache_slot(&parent, &name, &frame, None, None);
+        state.cache_root = Some(name);
+    }
     if let Selection::Run([_, tmp, work], _) = selection {
         let mut entries: Vec<_> = frame
             .entries
@@ -586,7 +604,7 @@ fn walk(
                         Selection::Track(..)
                             | Selection::Layout
                             | Selection::Interactive
-                            | Selection::Overview
+                            | Selection::Overview { .. }
                     ))
             {
                 branches.push((item.name.clone(), local));
@@ -638,6 +656,7 @@ fn walk(
     }
     let entries = budget.max_entries - state.remaining.load(Relaxed);
     let mut coverage = Coverage {
+        caches: cache::Catalog::default(),
         insights: Insights::default(),
         root: root_id,
         allocation: space_top.map(|_| Allocation::default()),
@@ -765,6 +784,7 @@ impl Scan<'_> {
             group = Group::protected(&path, "incomplete_tree");
         }
         Frame {
+            cache: None,
             product: None,
             ecology,
             dir,
@@ -882,6 +902,15 @@ impl Scan<'_> {
             let path = rules::join(&frame.path, &entry.name);
             let group = frame.group.directory(&name, &path);
             let mut next = self.frame(child, path, group, notes, frame.ecology.inside(&name));
+            if let Some(root_name) = &self.cache_root {
+                let parent = if frame.path == "." {
+                    // The selected root itself can be .cache or node_modules.
+                    root_name
+                } else {
+                    frame.path.rsplit('/').next().unwrap_or_default()
+                };
+                next.cache = self.cache_slot(parent, &name, &next, Some(frame.dir.id), frame.cache);
+            }
             if self.interactive {
                 next.product = frame.product;
                 if let Some(i) = frame.product {
@@ -942,6 +971,7 @@ impl Scan<'_> {
             index.products.child(i, entry, &group);
         }
         let key = node.id.file_id;
+        let protected = matches!(group, Group::Protected(..));
         let Index {
             files,
             classes,
@@ -1017,6 +1047,11 @@ impl Scan<'_> {
                 first.bytes = first.bytes.min(bytes);
                 first.allocation = -1;
             }
+            if let Some(slot) = frame.cache {
+                index.caches.shared(slot);
+            }
+        } else if let Some(slot) = frame.cache {
+            index.caches.file(slot, allocation, links, protected);
         }
     }
 
@@ -1032,6 +1067,7 @@ impl Scan<'_> {
         result.warnings = notes.warnings.iter().map(|w| w.to_string()).collect();
         result.skipped_entries = notes.skips.values().sum();
         let mut index = self.files.into_inner().expect("identity table poisoned");
+        coverage.caches = std::mem::take(&mut index.caches).finish();
         let candidates = std::mem::take(&mut index.candidates);
         if self.interactive {
             coverage.insights.products = std::mem::take(&mut index.products).finish();

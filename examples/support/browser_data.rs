@@ -210,10 +210,11 @@ impl Profile {
             }
             match item.file_name().to_str() {
                 Some("write.lock") if meta.len() == 0 => {}
-                Some("observations.json") if meta.len() <= 2 * 1024 * 1024 => {
+                Some(taskfoot::space::JOURNAL_FILE) if meta.len() <= 2 * 1024 * 1024 => {
                     let data: serde_json::Value =
                         serde_json::from_reader(file).map_err(|_| changed())?;
-                    if data["schema_version"] != 1 || data["home"] != serde_json::json!(self.space)
+                    if data["schema_version"] != taskfoot::space::JOURNAL_VERSION
+                        || data["home"] != serde_json::json!(self.space)
                     {
                         return Err(changed());
                     }

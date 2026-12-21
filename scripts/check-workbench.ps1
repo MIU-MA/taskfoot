@@ -30,7 +30,7 @@ function New-TaskFootTestDirectory([string]$Parent,[string]$Leaf) {
     Assert-TaskFootTestPath $dir
     return $dir
 }
-function New-TaskFootSpaceFixture([string]$Dir,[bool]$Cart,[bool]$Review = $false) {
+function New-TaskFootSpaceFixture([string]$Dir,[bool]$Cart,[bool]$Review = $false,[bool]$Balance = $false) {
     $files = @('build/cache/a.bundle:3190','build/maps/a.map:930','node_modules/pkg/module.js:2620',
         'artifacts/data.tar.gz:2050','preview/render.tmp:1180','outputs/review.png:948',
         'src/index.rs:398','logs/output.log:293','build.log:145','test.db:120','scratch.tmp:50')
@@ -43,6 +43,12 @@ function New-TaskFootSpaceFixture([string]$Dir,[bool]$Cart,[bool]$Review = $fals
             'preview/package.json:1','preview/package-lock.json:1',
             'sandbox/node_modules/utils/index.js:1024','sandbox/package.json:1',
             'session.log:1024','export.tmp:768')
+    }
+    if ($Balance) {
+        $files = @('Studio/motion/demo/node_modules/.cache/webpack/0.pack:4096',
+            'Studio/motion/demo/node_modules/.vite/deps/demo.bin:2048',
+            'Studio/runtime/engine.bin:16384','preview/cache/a.bin:12288',
+            'build/output.bin:6144','logs/sample.log:1024')
     }
     foreach ($entry in $files) {
         $name,$n = $entry.Split(':')
@@ -185,7 +191,7 @@ function Invoke-TaskFootVisualTest([string]$Case) {
         $inputs = @(New-TaskFootSpaceFixture $temp $false $true)
     }
     $gitTarget = $null
-    if ($Case -in @('home','history','disk','cart','memory','balance')) { $inputs = @(New-TaskFootSpaceFixture $temp ($Case -eq 'cart')) }
+    if ($Case -in @('home','history','disk','cart','memory','balance')) { $inputs = @(New-TaskFootSpaceFixture $temp ($Case -eq 'cart') $false ($Case -eq 'balance')) }
     if ($Case -eq 'worktrees') { $gitTarget = New-TaskFootGitFixture $temp }
     try {
         if ($Case -eq 'cart') {

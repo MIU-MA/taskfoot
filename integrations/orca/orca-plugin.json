@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "taskfoot",
   "name": "TaskFoot",
-  "version": "0.3.52",
+  "version": "0.3.53",
   "description": "为已登记的本地 Windows 工作区创建终端会话目录，完成时自动记录资源账单。不读取终端输出。",
   "engines": {
     "orca": ">=1.4.309"

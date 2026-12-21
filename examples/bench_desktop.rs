@@ -851,7 +851,7 @@ mod tests {
         let profile = browser_data::Profile::new(&root).unwrap();
         let space = state.join("space");
         let reserved = directory_id(&space).unwrap();
-        let sentinel = space.join("observations.json");
+        let sentinel = space.join(taskfoot::space::JOURNAL_FILE);
         fs::write(&sentinel, b"unrelated").unwrap();
         assert!(profile.finish().is_err());
         assert_eq!(directory_id(&parent).unwrap(), base_id);
