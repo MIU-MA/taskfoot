@@ -108,6 +108,14 @@ impl Lab {
         })
     }
 
+    // A wrapped task now writes its first growth reading during registration.
+    // Reserve the fresh state directory before launching even the first probe.
+    fn reserve_profile(&self) -> io::Result<crate::browser_data::Profile> {
+        self.verify_roots()?;
+        fs::create_dir(self.root.join("TaskFoot"))?;
+        crate::browser_data::Profile::new(&self.root)
+    }
+
     fn verify_roots(&self) -> io::Result<()> {
         check(
             directory_id(&self.root)? == self.id
@@ -199,6 +207,7 @@ pub(super) fn run(
     visit: impl FnOnce(&Path, &Path, Uuid, &Child) -> io::Result<()>,
 ) -> io::Result<()> {
     let lab = Lab::new(gui)?;
+    let profile = lab.reserve_profile()?;
     let Lab {
         root,
         project,
@@ -229,7 +238,6 @@ pub(super) fn run(
     let registered = header
         .split_whitespace()
         .find_map(|s| Uuid::parse_str(s).ok());
-    let profile = crate::browser_data::Profile::new(root)?;
     let observed = match registered {
         Some(run) => visit(root, project, run, &wrapper),
         None => Err(io::Error::other("启动时未取得样例编号")),
@@ -344,6 +352,7 @@ pub(super) fn timeline(
     visit: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let lab = Lab::new(gui)?;
+    let profile = lab.reserve_profile()?;
     let cases = if long {
         println!("四个合成命令将同时运行约 4 分钟，观察每轮回落后的低点。");
         [
@@ -387,7 +396,6 @@ pub(super) fn timeline(
         before.scan.complete && before.space.len() == cases.len(),
         "无法核对演示任务目录",
     )?;
-    let profile = crate::browser_data::Profile::new(&lab.root)?;
     visit(&lab.root, &lab.project)?;
     profile.finish()?;
     for index in 0..before.space.len() {

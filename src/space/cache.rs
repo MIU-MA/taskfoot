@@ -69,6 +69,14 @@ pub struct Target {
     id: DirectoryId,
 }
 impl Target {
+    pub(super) fn fixed(root: PathBuf, root_id: DirectoryId) -> Self {
+        Self {
+            root,
+            root_id,
+            relative: ".".into(),
+            id: root_id,
+        }
+    }
     pub fn locate<T>(&self, show: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
         let base = disk::selection::directory(&self.root, self.root_id)?;
         let path = if self.relative == "." {

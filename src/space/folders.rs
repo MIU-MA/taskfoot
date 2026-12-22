@@ -28,7 +28,7 @@ struct Sampler<'a> {
     local: PathBuf,
 }
 
-fn drive(path: &Path) -> Option<char> {
+pub(super) fn drive(path: &Path) -> Option<char> {
     let path = std::path::absolute(path).ok()?;
     match path.components().next()? {
         std::path::Component::Prefix(p) => match p.kind() {
@@ -247,7 +247,13 @@ impl Sampler<'_> {
                 continue;
             }
             let recent = c.created.max(c.modified);
-            let priority = if tracked.is_some_and(|b| b.is_some()) && !appeared {
+            let priority = if kind == Kind::Temp
+                && tracked.is_none()
+                && c.created >= week_ago
+                && growth::development_copy(&c.name)
+            {
+                3
+            } else if tracked.is_some_and(|b| b.is_some()) && !appeared {
                 4
             } else if appeared {
                 3
@@ -429,7 +435,7 @@ pub(super) fn collect(
         local: local.clone(),
     };
     let source = match scope {
-        Scope::Drives => return Ok(()),
+        Scope::Drives | Scope::Today => return Ok(()),
         Scope::Folder(root) => {
             let id = disk::outside_state(root, &local)
                 .map_err(|_| "请选择可读的本地 NTFS 普通目录，避开系统、链接和状态目录")?;
@@ -447,7 +453,7 @@ pub(super) fn collect(
             Some((path, Kind::Child))
         }
         Scope::Discover => {
-            let temp = std::env::temp_dir();
+            let temp = growth::discovery_temp(&local);
             let temp_ok = disk::outside_state(&temp, &local).is_ok();
             let mut jobs = vec![];
             let mut apps = s.pick(&local, Kind::App, 4).into_iter();
@@ -513,6 +519,11 @@ pub(super) fn collect(
             })
             .collect::<Vec<_>>();
         items.correlate(&lost, old.map(|p| p.time));
+        if kind == Kind::Temp {
+            s.report.copy_bin =
+                growth::annotate(&path, &mut items, s.report.observed_at_ms, progress);
+        }
+        items.limit();
         s.report.recycled = Some(items);
     }
     active::mark(&mut s.report.locations);

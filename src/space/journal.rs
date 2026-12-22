@@ -109,7 +109,7 @@ pub(super) fn record(point: Point, expected: Option<Uuid>) -> io::Result<()> {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let dir = StateDir::space(true)?;
-    let _guard = dir.lock_space()?;
+    let _guard = write_lock(&dir)?;
     let mut data = load(&dir)?;
     if data
         .points

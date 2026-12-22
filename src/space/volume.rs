@@ -16,6 +16,30 @@ pub(super) fn system_drive() -> u8 {
     }
 }
 
+// Hooks only need a volume-checked free-space reading. In particular, do
+// not start a Shell apartment or query the recycle bin on a launch path.
+pub(super) fn system_free() -> Option<(char, u64, u64)> {
+    let letter = system_drive();
+    let serial = discovery::volume(letter).ok()?;
+    let path = [letter as u16, 58, 92, 0];
+    let mut free = 0;
+    // SAFETY: a terminated local root and a writable u64, optional outputs null.
+    if unsafe {
+        GetDriveTypeW(path.as_ptr()) == DRIVE_FIXED
+            && GetDiskFreeSpaceExW(
+                path.as_ptr(),
+                &mut free,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ) != 0
+    } && discovery::volume(letter).ok() == Some(serial)
+    {
+        Some((letter as char, serial, free))
+    } else {
+        None
+    }
+}
+
 pub(super) fn snapshot() -> Vec<Drive> {
     let mut rows = Vec::new();
     // SAFETY: returns the drive-letter bit mask without dereferencing a pointer.

@@ -210,6 +210,37 @@ impl Profile {
             }
             match item.file_name().to_str() {
                 Some("write.lock") if meta.len() == 0 => {}
+                Some(taskfoot::space::GROWTH_FILE) if meta.len() <= 2 * 1024 * 1024 => {
+                    let data: serde_json::Value =
+                        serde_json::from_reader(file).map_err(|_| changed())?;
+                    if data["schema_version"] != taskfoot::space::GROWTH_VERSION
+                        || data["home"] != serde_json::json!(self.space)
+                        || !data["samples"].as_array().is_some_and(|s| {
+                            !s.is_empty()
+                                && s.iter().all(|sample| {
+                                    if sample["phase"] == "refresh" {
+                                        return sample["run_id"].is_null()
+                                            && sample["source"].is_null();
+                                    }
+                                    // Starter and memory checks launch a real local probe.
+                                    // Only accept event samples belonging to this profile.
+                                    sample["source"] == "command"
+                                        && matches!(sample["phase"].as_str(), Some("start" | "end"))
+                                        && sample["run_id"]
+                                            .as_str()
+                                            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                                            .is_some_and(|id| {
+                                                directory_id(
+                                                    &home.join("runs").join(id.to_string()),
+                                                )
+                                                .is_ok()
+                                            })
+                                })
+                        })
+                    {
+                        return Err(changed());
+                    }
+                }
                 Some(taskfoot::space::JOURNAL_FILE) if meta.len() <= 2 * 1024 * 1024 => {
                     let data: serde_json::Value =
                         serde_json::from_reader(file).map_err(|_| changed())?;

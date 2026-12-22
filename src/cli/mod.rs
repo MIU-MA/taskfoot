@@ -231,6 +231,9 @@ pub fn parse(mut args: Vec<OsString>) -> Option<(Action, bool)> {
     }
     let action = match command.as_str() {
         "space" => {
+            if args.as_slice() == [std::ffi::OsStr::new("--today")] {
+                return Some((Action::Space(crate::space::Scope::Today, false), json));
+            }
             let mut args = args.into_iter();
             let mut scope = None;
             let mut save = true;

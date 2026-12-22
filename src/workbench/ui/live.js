@@ -382,7 +382,10 @@ views.live={
     const holder=$('#live-list');
     if(holder){holder.view=null;holder.pool=null}
   },
-  resume:tick
+  resume(){
+    if(balance.dirty&&balance.mode==='drives')measureBalance('drives');
+    tick();
+  }
 };
 Object.assign(actions,{
   retryLive:tick,

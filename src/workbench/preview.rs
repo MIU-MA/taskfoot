@@ -56,9 +56,9 @@ pub fn test_folder() -> Option<PathBuf> {
 }
 
 // Only the balance fixture on the private desktop. Use the actual storage
-// baseline and keep a new file alive through both UI observations. Windows
-// removes just that file on handle close, including after an early return.
-fn grow_fixture(cwd: &std::path::Path) -> io::Result<fs::File> {
+// baseline and keep both files alive through both UI observations. Windows
+// removes just those files on handle close, including after an early return.
+fn grow_fixture(cwd: &std::path::Path) -> io::Result<(fs::File, fs::File)> {
     use std::os::windows::fs::OpenOptionsExt;
     use taskfoot::{disk, space};
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
@@ -69,6 +69,9 @@ fn grow_fixture(cwd: &std::path::Path) -> io::Result<fs::File> {
     let path = scratch.join("Studio/motion/demo/node_modules/.cache/webpack");
     let pinned =
         disk::selection::directory(&path, disk::directory_id(&path)?).map_err(io::Error::other)?;
+    let package = scratch.join("DockerDesktopUpdates");
+    let package = disk::selection::directory(&package, disk::directory_id(&package)?)
+        .map_err(io::Error::other)?;
     space::observe(space::Scope::Discover, true, &disk::Progress::default())
         .map_err(io::Error::other)?;
     let file = fs::OpenOptions::new()
@@ -77,7 +80,13 @@ fn grow_fixture(cwd: &std::path::Path) -> io::Result<fs::File> {
         .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
         .open(pinned.path().join("growth.pack"))?;
     file.set_len(8 << 20)?;
-    Ok(file)
+    let update = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(package.path().join("new.bin"))?;
+    update.set_len(5 << 20)?;
+    Ok((file, update))
 }
 // Keep the controller outside the tao event loop. The child runs on a
 // separate non-input desktop, except for the test that needs Explorer.

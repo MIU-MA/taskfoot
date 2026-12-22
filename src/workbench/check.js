@@ -2,7 +2,10 @@
 (() => {
   const pause=ms=>new Promise(r=>setTimeout(r,ms));
   const result={checks:[],errors:[]};
-  const end=()=>window.ipc.postMessage(JSON.stringify({id:4294967290,op:'finish',data:result}));
+  const end=()=>{
+    if(boot.suite!=='live'&&ui.graphicsFailed)result.graphicsFailureObserved=true;
+    window.ipc.postMessage(JSON.stringify({id:4294967290,op:'finish',data:result}));
+  };
   // Record only test stages and visibility. Never include native readings,
   // input text, the command, a process name or a path in a timeout report.
   const stage=name=>window.ipc.postMessage(JSON.stringify({id:4294967289,op:'test_stage',
@@ -87,6 +90,18 @@
           $('#balance [data-do=discoverSpace]').click();
           await wait(()=>balance.mode==='discover'&&!balance.job&&balance.data.saved,'bounded directory check');
           if(!balance.data.locations.some(r=>r.kind==='temp'&&r.allocated_bytes>0))throw new Error('fixture was not measured');
+          const today=balance.data.today, update=today?.locations.find(r=>r.area==='docker_update');
+          if(today?.observations!==2||update?.change_bytes!==5*2**20||!update?.key||
+              today.copies.find(c=>c.area==='review')?.seen_today!==2)throw new Error('daily journal or location mismatch');
+          $('#balance [data-do=dailyDetails]').click();
+          await wait(()=>$('#growth-evidence .daily-place [data-do=locateGrowth]'),'show verified daily location');
+          if(!$('#growth-evidence').textContent.includes('增加 5 MiB'))throw new Error('daily change missing');
+          const before=balance.data;
+          $('#growth-evidence [data-do=inspectCopies][data-id=review]').click();
+          await wait(()=>$$('.daily-focus .balance-row').length===2,'inspect only the sampled review copies');
+          if($$('.daily-focus .balance-row').some(el=>!el.textContent.includes('review-')))throw new Error('included unrelated copies');
+          $('#balance [data-do=showAllLocations]').click();
+          await wait(()=>!$('.daily-focus')&&balance.data===before&&!balance.job,'copy inspection preserves the snapshot');
           const lead=balance.data.caches[0];
           if(lead.tool!=='Webpack'||lead.state!=='grown'||lead.change_bytes!==8*2**20||lead.previous_allocated_bytes!==4*2**20||
              lead.path!=='motion/demo/node_modules/.cache/webpack'||!lead.key)throw new Error('missing nested cache growth');
@@ -116,7 +131,36 @@
           free_bytes:(i?184:62)*2**30,free_change_bytes:(i?1:-3)*2**30,state:'comparable',
           recycle:{items:3,logical_bytes:745*2**20},recycle_change_bytes:100*2**20}));
         balance.data.observed_at_ms=Date.now();balance.data.previous_at_ms=Date.now()-24*3600*1000;
+        if(balance.data.today){
+          const today=balance.data.today;
+          // Remove machine-specific free-space and Shell readings from the
+          // screenshot. Directory measurements above use actual scratch data.
+          today.suggestions=today.suggestions.filter(a=>a.action!=='bin');
+          if(boot.suite==='balance'){
+            today.free_change_bytes=-64*2**20;today.system_drive='C';
+            // Fixture only. Never modify the real bin to exercise the time and size breakdown.
+            const copies=today.copies.find(c=>c.area==='review');
+            Object.assign(copies,{recycled_items:3,recycled_logical_bytes:745*2**20,
+              recycled_today:{items:2,logical_bytes:640*2**20,first_ms:Date.now()-300000,last_ms:Date.now()}});
+            today.suggestions.splice(1,0,{action:'bin',label:'回收站 · 含 3 份开发副本线索',drive:'C',basis:'logical',bytes:745*2**20,
+              risk:'review',note:'今天移入的审查副本仍有 2 份，共 640 MiB。先核对再处理'});
+          }
+        }
         paintBalance();
+        if(boot.suite==='balance'){
+          if($$('.daily-advice').length!==3||!$('.daily-advice [data-do=locateGrowth]'))throw new Error('priority suggestions not actionable');
+          const box=$('#balance');
+          box.style.maxWidth='565px';
+          actions.dailyDetails();
+          await pause(80);
+          const text=$('#growth-evidence').textContent;
+          if(!text.includes('移入且仍在的有 2 份，共 640 MiB')||!text.includes('745 MiB'))throw new Error('lost bin evidence');
+          result.checks.push('today in bin separated from total, no recycle operation');
+          if(box.scrollWidth>box.clientWidth+2)throw new Error('daily panel overflow');
+          actions.dailyDetails();
+          box.style.maxWidth='';
+          result.checks.push('three priorities fit the narrow daily panel');
+        }
       }
       if(boot.suite==='memory'){
         await measureMemory(wait,rows,pause,result);
@@ -216,6 +260,13 @@
         if(!$('.receipt-sum .sentence')?.textContent.includes('回落至'))throw new Error('missing peak to last comparison');
         result.checks.push('peak-to-last text agrees with the curve');
         await shot('first-bill');
+        openPage('live');
+        await wait(()=>!balance.job && balance.data?.today?.latest_pair?.run_id===id,'overview updates after a tracked command');
+        if(balance.data.today.observations!==2)throw new Error('unexpected extra disk observations');
+        actions.dailyDetails();
+        await wait(()=>$('#growth-evidence [data-do=openReceipt]'),'previous task link is visible');
+        $('#growth-evidence [data-do=openReceipt]').click();
+        await wait(()=>ui.page==='history'&&historyPage.run===id,'daily link opens the correct bill');
       }
       if(boot.suite==='history'){
         $('#welcome [data-do=about]').click();
@@ -884,6 +935,7 @@
     blocks(trayState,'on',true);
     blocks(disk,'job',1);
     blocks(disk,'basket',[{}]);
+    blocks(balance,'daily',true);
     blocks(live,'paused',true);
     blocks(live,'open',new Set(['synthetic']));
     blocks(live,'filter','web');

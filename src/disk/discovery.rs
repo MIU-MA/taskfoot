@@ -35,6 +35,16 @@ pub(crate) fn list(
     watch: HashSet<String>,
     directories: bool,
 ) -> io::Result<Listing> {
+    list_bounded(path, progress, watch, directories, Duration::from_secs(2))
+}
+
+pub(crate) fn list_bounded(
+    path: &Path,
+    progress: &Progress,
+    watch: HashSet<String>,
+    directories: bool,
+    limit: Duration,
+) -> io::Result<Listing> {
     let root = ntfs::root(path)?;
     let parent = root.node.id;
     let mut listing = Listing {
@@ -46,9 +56,18 @@ pub(crate) fn list(
     };
     let start = Instant::now();
     let mut seen = 0;
+    // A case-only rename is insufficient evidence of absence on Windows.
+    // Keep original spelling for the comparison keys used by callers.
+    let mut watched = std::collections::HashMap::<String, Vec<String>>::new();
+    for name in &listing.unseen {
+        watched
+            .entry(name.to_lowercase())
+            .or_default()
+            .push(name.clone());
+    }
     root.node.entries_timed(|entry, created, modified| {
         seen += 1;
-        if seen > 32_768 || start.elapsed() >= Duration::from_secs(2) || progress.cancelled() {
+        if seen > 32_768 || start.elapsed() >= limit || progress.cancelled() {
             listing.truncated = true;
             return false;
         }
@@ -57,7 +76,13 @@ pub(crate) fn list(
             listing.unseen.clear();
             return true;
         };
-        listing.unseen.remove(&e.name);
+        if !watched.is_empty()
+            && let Some(names) = watched.remove(&e.name.to_lowercase())
+        {
+            for name in names {
+                listing.unseen.remove(&name);
+            }
+        }
         if !directories {
             return !listing.unseen.is_empty();
         }

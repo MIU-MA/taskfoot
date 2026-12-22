@@ -10,6 +10,7 @@ pub const VERSION: &str = concat!(
 );
 pub const HELP: &str = " · Windows 任务内存与磁盘追踪
   taskfoot space [--discover | --root <dir>] [--read-only] [--json]
+  taskfoot space --today [--json]
   taskfoot run [--label <name>] [--watch 0|2..3600] [--cargo-target] [--brief] -- <exe> [args…]
   taskfoot trace <run-id> [--now [--top 1..128]] [--json]
   taskfoot scan --root <dir> [--deep] [--top N] [--space [--by-allocated] [--out <new.html>]] [--details] [--json]
@@ -37,6 +38,7 @@ pub const HELP: &str = " · Windows 任务内存与磁盘追踪
   taskfoot vault [--json]
   taskfoot quarantine <run-id> --confirm <token> [--json]
   taskfoot restore <run-id> --confirm <token> [--json]
+space --today 只读查看今天的任务前后读数和优先建议。新版钩子与 run 自动采样，不常驻。
 space 比较本机固定盘余量和回收站。--discover 抽查近期应用、临时目录和常用缓存，--root 复测自选目录。
 两种目录检查都会自动对比已识别的深层缓存，列出具体相对路径。首次看到时只记录当前大小。
 默认在本机更新同范围的上次读数。--read-only 只对比，不写入。不会删除文件或启动其他应用。

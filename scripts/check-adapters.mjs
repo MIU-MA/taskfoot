@@ -236,6 +236,7 @@ async function checkDiscovery(exe) {
 }
 try {
   for (const key of ['LOCALAPPDATA', 'TEMP', 'TMP']) process.env[key] = local
+  process.env.TASKFOOT_GROWTH = '1'
   mkdirSync(cwd)
   await checkOrca()
   checkCodex()
@@ -257,6 +258,17 @@ try {
   const all = cli('history')
   assert.equal(all.found, 9)
   assert.equal(all.invalid, 0)
+  const book = readFileSync(join(local, 'TaskFoot', 'space', 'growth-v1.json'), 'utf8')
+  assert(!book.includes(marker) && !book.includes('合成 work') && !book.includes('node_modules'))
+  const {samples} = JSON.parse(book)
+  assert.equal(samples.length, 18)
+  for (const {run_id} of all.rows) {
+    assert.deepEqual(samples.filter(p => p.run_id === run_id).map(p => p.phase), ['start','end'])
+  }
+  const today = cli('space', '--today').today
+  assert.equal(today.observations, samples.filter(s => s.day === today.day).length)
+  if (today.observations === 18) assert.equal(today.latest_pair.run_id, success.run_id)
+  console.log('Space  9 bills, 18 observations, one pair per run, no extra event on replay')
   assert(existsSync(join(runHome(live.run_id), 'tmp', 'child-finished')))
   for (const {run_id} of all.rows) {
     for (const name of ['started.json', 'context.json', 'bill.json']) {

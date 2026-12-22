@@ -165,7 +165,7 @@ impl StateDir {
     pub(crate) fn publish_bytes(&self, name: &str, data: &[u8], replace: bool) -> io::Result<()> {
         let replace_allowed = match self.path.file_name().and_then(|n| n.to_str()) {
             Some("connections") => name.starts_with("orca-") && name.ends_with(".json"),
-            Some("space") => name == crate::space::JOURNAL_FILE,
+            Some("space") => matches!(name, crate::space::JOURNAL_FILE | crate::space::GROWTH_FILE),
             _ => false,
         };
         if !disk::valid_location(name) || replace && !replace_allowed {
@@ -201,7 +201,7 @@ impl StateDir {
 }
 
 // Rename the still-exclusive staging handle, without a close/reopen window.
-// Only mutable Orca registrations opt into replacement. Reports never do.
+// Only mutable registrations and bounded space journals can be replaced.
 fn publish_staged(file: &File, target: &Path, replace: bool) -> io::Result<()> {
     let full = std::path::absolute(target)?;
     let Some(Component::Prefix(prefix)) = full.components().next() else {

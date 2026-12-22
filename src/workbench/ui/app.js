@@ -19,7 +19,7 @@ if(boot.platform==='windows'&&boot.tray)request('tray').then(showTray).catch(fai
 // round trip to another page can leave navigation, selections or drafts.
 function canReleaseOverview(){
   return ui.page==='live'&&ui.epoch===1&&!boot.entry&&!ui.compact&&!trayState.on&&!ui.graphicsFailed&&
-    !ui.running.size&&!disk.job&&!disk.view&&!disk.basket.length&&!balance.job&&balance.mode==='drives'&&
+    !ui.running.size&&!disk.job&&!disk.view&&!disk.basket.length&&!balance.job&&!balance.daily&&balance.mode==='drives'&&
     !!live.data&&!live.paused&&!live.exact&&!live.query&&!live.open.size&&
     live.grouped==='tree'&&live.order==='bytes'&&!live.ascending&&live.filter==='all'&&
     $('#live-search')?.value===''&&$('#group-mode')?.value==='tree'&&
@@ -61,6 +61,7 @@ window.taskfootEvent = msg=>{
     if(msg.event==='drop'&&!ui.compact&&!document.querySelector('dialog[open]')&&typeof msg.value==='string')openPage('disk',msg.value);
     if(msg.event==='finished'){
       ui.running.delete(msg.value.run);
+      balanceAfterTask();
       if(ui.page==='history'&&(ui.compact||ui.suspended)){trayState.update=true;return}
       if(ui.page==='history')views.history.finished(msg.value);
       else toast(msg.value.code===0?'追踪已结束，可在任务账单中查看':'任务返回了非零状态，请查看账单',msg.value.code!==0);

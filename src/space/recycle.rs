@@ -23,6 +23,9 @@ pub(super) struct Recycled {
 #[derive(Serialize)]
 pub(super) struct Item {
     pub name: String,
+    // Never match a regular file or a link to a directory observation.
+    #[serde(skip)]
+    pub directory: bool,
     pub logical_bytes: Option<u64>,
     pub deleted_at_ms: Option<i64>,
     pub possible_match: bool,
@@ -76,6 +79,7 @@ fn collect(parent: &Path, progress: &Progress, result: &mut Recycled) -> windows
         let from = key(w!("System.Recycle.DeletedFrom"))?;
         let date = key(w!("System.Recycle.DateDeleted"))?;
         let size = key(w!("System.Size"))?;
+        let attributes = key(w!("System.FileAttributes"))?;
         let name = key(w!("System.ItemNameDisplay"))?;
         for _ in 0..1024 {
             if progress.cancelled() || start.elapsed() >= Duration::from_millis(900) {
@@ -112,8 +116,19 @@ fn collect(parent: &Path, progress: &Progress, result: &mut Recycled) -> windows
                 })
                 .filter(|&t| t > 0 && t <= now_ms());
             result.matched += 1;
+            let attrs = item.GetUInt32(&attributes);
+            if attrs.is_err() {
+                result.partial = true;
+            }
             result.items.push(Item {
                 name,
+                directory: attrs.is_ok_and(|v| {
+                    use windows_sys::Win32::Storage::FileSystem::{
+                        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+                    };
+                    v & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+                        == FILE_ATTRIBUTE_DIRECTORY
+                }),
                 logical_bytes: item.GetUInt64(&size).ok(),
                 deleted_at_ms,
                 possible_match: false,
@@ -136,7 +151,8 @@ impl Recycled {
             && let Some(start) = since
         {
             for item in &mut self.items {
-                item.possible_match = item.deleted_at_ms.is_some_and(|t| t >= start)
+                item.possible_match = item.directory
+                    && item.deleted_at_ms.is_some_and(|t| t >= start)
                     && lost.iter().any(|r| {
                         r.exact
                             && !r.gone
@@ -158,6 +174,8 @@ impl Recycled {
                 item.possible_match &= !ambiguous.contains(&item.name)
             }
         }
+    }
+    pub(super) fn limit(&mut self) {
         self.items
             .sort_by_key(|r| std::cmp::Reverse((r.possible_match, r.deleted_at_ms)));
         self.items.truncate(5);
@@ -190,6 +208,7 @@ mod tests {
                 items: (0..copies)
                     .map(|_| Item {
                         name: "sample".into(),
+                        directory: true,
                         logical_bytes: size,
                         deleted_at_ms: deleted,
                         possible_match: false,
@@ -200,6 +219,7 @@ mod tests {
                 partial,
             };
             bin.correlate(&[m], Some(100));
+            bin.limit();
             assert_eq!(bin.logical_bytes, size.map(|s| s * copies as u64));
             assert_eq!(bin.items.len(), copies.min(5));
             bin.items.iter().any(|r| r.possible_match)

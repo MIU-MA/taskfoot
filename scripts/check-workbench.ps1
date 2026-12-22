@@ -48,6 +48,7 @@ function New-TaskFootSpaceFixture([string]$Dir,[bool]$Cart,[bool]$Review = $fals
         $files = @('Studio/motion/demo/node_modules/.cache/webpack/0.pack:4096',
             'Studio/motion/demo/node_modules/.vite/deps/demo.bin:2048',
             'Studio/runtime/engine.bin:16384','preview/cache/a.bin:12288',
+            'review-185/copy.bin:1024','review-186/copy.bin:1024','DockerDesktopUpdates/initial.bin:3072',
             'build/output.bin:6144','logs/sample.log:1024')
     }
     foreach ($entry in $files) {

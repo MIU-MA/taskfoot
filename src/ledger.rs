@@ -175,6 +175,7 @@ pub fn register(
         git_ref,
     };
     state.publish("context.json", &ctx)?;
+    crate::space::event(ctx.run_id, ctx.origin, false);
     Ok(ctx)
 }
 pub fn context(h: &History) -> io::Result<Context> {
@@ -435,6 +436,7 @@ pub fn account(
         dir.publish("receipts.json", &proofs)?;
     }
     dir.publish("bill.json", &b)?;
+    crate::space::event(ctx.run_id, ctx.origin, true);
     Ok(b)
 }
 
