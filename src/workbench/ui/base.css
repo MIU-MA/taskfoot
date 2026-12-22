@@ -128,3 +128,20 @@ input[type=checkbox]{accent-color:var(--button);margin-top:3px;flex-shrink:0}
 @media(max-width:930px){:root{--nav:70px;--pad:20px}.brand,#about{font-size:0;gap:0;justify-content:center}#about span,nav span{display:none}nav button{justify-content:center;padding:0}#themes{flex-direction:column;gap:3px}#themes button{width:100%;flex:0 0 30px}#rail{padding-inline:10px}}
 @media(max-height:670px){#head{padding-block:17px;min-height:69px}.toolbar{margin-block:14px 10px}#rail{padding-top:22px;gap:24px}h1{font-size:22px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+.guard-receipt .prose{margin:6px 0 0;font-size:13px;line-height:1.55}
+#modal:has(#launch-editor:not([hidden])){width:min(566px,92vw);padding:16px 22px}
+#modal:has(#guard-panel[open]) .modal-top{margin-bottom:10px}
+#launch-editor:has(#guard-panel[open]),#launch-form:has(#guard-panel[open]){gap:10px}
+#launch-editor:has(#guard-panel[open])>.inline:first-child{display:none}
+#launch-editor:has(#guard-panel[open])>.hint{font-size:12px;line-height:1.5;padding:7px 10px}
+#guard-panel{min-width:0;border-block:1px solid var(--line);font-size:13px;line-height:1.5}
+#guard-panel summary{padding:11px 0;cursor:pointer;font-weight:550}
+#guard-label{font-weight:400;color:var(--accent);margin-left:8px}
+#guard-fields{display:grid;min-width:0;gap:8px;padding:0 0 10px;border:0;margin:0}
+#guard-fields .ack{margin:0}
+#guard-min{width:68px;border:1px solid var(--line);border-radius:7px;background:var(--bg);height:30px;text-align:center;color:var(--fg)}
+#guard-save{margin-left:auto;background:var(--soft);color:var(--accent)}
+#guard-fields .mini{line-height:1.45}
+#guard-fields .field,#guard-fields .field .inline,#launch-editor,#launch-form .field{min-width:0}
+#guard-fields input[readonly]{text-overflow:ellipsis}

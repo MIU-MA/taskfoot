@@ -9,6 +9,7 @@ pub(crate) use growth::event;
 mod journal;
 mod recycle;
 mod volume;
+pub(crate) use volume::fixed_free;
 
 use crate::{
     contracts::{Budget, DirectoryId},
@@ -66,7 +67,7 @@ fn retry_sharing<T>(budget: Duration, mut op: impl FnMut() -> io::Result<T>) -> 
     }
 }
 
-fn write_lock(dir: &crate::store::StateDir) -> io::Result<std::fs::File> {
+pub(crate) fn write_lock(dir: &crate::store::StateDir) -> io::Result<std::fs::File> {
     retry_sharing(Duration::from_millis(400), || dir.lock_space())
 }
 

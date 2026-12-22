@@ -1,5 +1,5 @@
 'use strict';
-// Dismissing the hint is the only saved preference. The guide always stays
+// Dismissing the hint is a local WebView preference. The guide always stays
 // available via F1, even if the WebView doesn't allow local storage.
 let tipHidden=false;
 try{tipHidden=!boot.check&&localStorage.getItem('hideWelcome')==='1'}catch{}
@@ -28,7 +28,7 @@ const guideTopics={
   },
   history:{
     name:'追踪程序',title:'一次运行留下了什么？',
-    steps:[boot.platform==='windows'?'先预览内存示例，确认后点「开始追踪」。也可以选自己的程序。':'点「启动追踪」，填写工作目录、程序和参数。','程序开始后会自动打开账单。沿曲线移动鼠标，看内存和文件大小怎么变。','从「任务账单」选「程序」找回曲线。Codex 和 Orca 自动登记的会话只记录目录。'],
+    steps:[boot.platform==='windows'?'选好工作目录，展开「存储防护」。可把临时文件放到其他盘，也可设置低于多少 GiB 就不启动。':'点「启动追踪」，填写工作目录、程序和参数。','填入程序和参数，或预览内存示例。点「开始追踪」后看账单里的曲线和收尾建议。','从「任务账单」选「程序」找回曲线。Codex 和 Orca 自动登记的会话只记录目录。'],
     target:'启动追踪',symbol:'plus'
   },
   vault:{

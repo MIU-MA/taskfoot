@@ -165,11 +165,22 @@ export function register(orca, send) {
         hook_event_name: prepared && event.agent === 'codex' ? 'codex_launch' : 'start',
         cwd: bind.cwd, session_id: session, turn_id: session
       }, started + launchMs)
+      if (!expired && result.guard_warning) {
+        orca.log(result.guard_warning === 'low_space'
+          ? 'TaskFoot 存储盘余量低于门槛，本次终端保留原环境。请暂缓大批量写入。'
+          : 'TaskFoot 存储位置不可用，本次终端保留原环境。')
+        return
+      }
       if (expired || !result.run_id) return
       const env = result.env
       if (!env || !drive(env.TEMP) || env.TMP !== env.TEMP || !drive(env.TASKFOOT_WORK_DIR)
           || env.TASKFOOT_RUN_ID !== result.run_id || Date.now() - started > launchMs) {
         orca.log('TaskFoot 未及时取得专用目录，保留原环境。此次登记可能未完成。')
+        return
+      }
+      const cache = env.CARGO_TARGET_DIR
+      if (cache !== undefined && (!drive(cache) || normal(cache) !== normal(win32.join(win32.dirname(win32.dirname(env.TEMP)), 'cargo')))) {
+        orca.log('TaskFoot 无法核对项目缓存位置，本次终端保留原环境。')
         return
       }
       // A Codex TUI may signal "done" several times while starting up, even
@@ -186,7 +197,9 @@ export function register(orca, send) {
         return
       }
       // Remove case variants, since TEMP and Temp denote one Windows variable.
-      const rest = Object.fromEntries(Object.entries(original).filter(([name]) => !/^(TEMP|TMP)$/i.test(name)))
+      const rest = Object.fromEntries(Object.entries(original).filter(([name]) =>
+        !/^(TEMP|TMP)$/i.test(name) && !(cache && /^CARGO_TARGET_DIR$/i.test(name))))
+      if (cache) rest.CARGO_TARGET_DIR = cache
       clearTimeout(timer) // once delegated, never race next() against a pass-through
       try {
         return await next({ ...event, env: { ...rest, TEMP: env.TEMP, TMP: env.TMP,

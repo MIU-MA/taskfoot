@@ -28,16 +28,25 @@ pub fn run(id: Option<Uuid>, top: usize, as_json: bool) -> i32 {
             "无法安全定位本机任务登记目录。",
         ),
         Ok(None) => {
+            let (pools, complete) = crate::guard::audit();
+            let warnings: Vec<_> = (!complete)
+                .then_some("pool_unavailable")
+                .into_iter()
+                .collect();
             if as_json {
                 println!(
                     "{}",
                     json!({"schema_version":1,"scope":"taskfoot_runs","read_only":true,
-                    "complete":true,"logical_bytes":0,"locations":0,"items":[],"warnings":[],"safe_bytes":null})
+                    "complete":complete,"logical_bytes":0,"locations":0,"items":[],"warnings":warnings,"storage_pools":pools,"safe_bytes":null})
                 )
             } else {
                 println!("本机尚无任务登记目录。");
+                show_pools(&pools);
+                if !complete {
+                    println!("注意        {}", explain("pool_unavailable"));
+                }
             }
-            0
+            if complete { 0 } else { 4 }
         }
         Ok(Some(path)) => overview(&path, top, as_json),
     }
@@ -49,6 +58,28 @@ struct Row {
     logical_bytes: u64,
     shared: bool,
     warnings: Vec<&'static str>,
+}
+fn show_pools(pools: &[crate::guard::Area]) {
+    if pools.is_empty() {
+        return;
+    }
+    println!("指定存储区  含各任务专用目录和项目共享缓存。分区独立去重，不与上面相加。");
+    for pool in pools {
+        if let (Some(path), Some(bytes)) = (&pool.path, pool.logical_bytes) {
+            println!(
+                "  {:>14}  {}{}",
+                size(bytes),
+                path.display(),
+                if pool.complete {
+                    ""
+                } else {
+                    " · 部分结果"
+                }
+            );
+        } else {
+            println!("  存储区身份无法核验，大小未知。");
+        }
+    }
 }
 fn shared(row: &SpaceRow) -> bool {
     row.warnings.contains(&"shared_file") || row.protected_by_reason.contains_key("shared_file")
@@ -86,7 +117,11 @@ fn overview(path: &Path, top: usize, as_json: bool) -> i32 {
     if rows.iter().any(|r| r.run_id.is_none()) {
         warnings.push("invalid_registration".into());
     }
-    let complete = data.scan.complete && rows.iter().all(|r| r.run_id.is_some());
+    let (pools, pools_complete) = crate::guard::audit();
+    if !pools_complete {
+        warnings.push("pool_unavailable".into());
+    }
+    let complete = data.scan.complete && rows.iter().all(|r| r.run_id.is_some()) && pools_complete;
     let locations = data.stats.location_count.unwrap_or_default();
     let total = data.scan.logical_bytes;
     let memory = ToolMemory::current();
@@ -94,7 +129,7 @@ fn overview(path: &Path, top: usize, as_json: bool) -> i32 {
         println!(
             "{}",
             json!({"schema_version":1,"scope":"taskfoot_runs","read_only":true,"complete":complete,
-            "logical_bytes":total,"locations":locations,"items":rows,"warnings":warnings,"safe_bytes":null,
+            "logical_bytes":total,"locations":locations,"items":rows,"storage_pools":pools,"warnings":warnings,"safe_bytes":null,
             "entries_seen":data.stats.entries_seen,"skipped_entries":data.scan.skipped_entries,"tool_memory":memory})
         );
     } else {
@@ -127,6 +162,7 @@ fn overview(path: &Path, top: usize, as_json: bool) -> i32 {
                 println!("  {:>14}  登记无法核验，保留", size(row.logical_bytes));
             }
         }
+        show_pools(&pools);
         for w in &warnings {
             println!("注意        {}", explain(w));
         }
@@ -139,6 +175,7 @@ fn overview(path: &Path, top: usize, as_json: bool) -> i32 {
 }
 fn explain(code: &str) -> &str {
     match code {
+        "pool_unavailable" => "部分指定存储区无法核验或未量完，已有数值仅为下界",
         "invalid_registration" => "存在无法核验的登记，保留",
         "unknown_storage" => "有未识别的记录或隔离目录，保留",
         "storage_limit" => "登记目录顶层项目过多，无法完整分组",
@@ -237,7 +274,11 @@ fn detail(id: Uuid, as_json: bool) -> i32 {
     {
         return invalid();
     }
-    let home = &dir.path;
+    let Ok(pin) = owner.start.pin_data(&dir) else {
+        return refused(as_json, id);
+    };
+    let home = pin.path();
+    let relocated = owner.start.data_id() != owner.start.home;
     let ids_match = || {
         disk::directory_id(&home.join("tmp")).ok() == Some(owner.start.temp)
             && disk::directory_id(&home.join("work")).ok() == Some(origin.work)
@@ -285,18 +326,22 @@ fn detail(id: Uuid, as_json: bool) -> i32 {
             ("tmp", "directory") if row.identity == owner.start.temp => totals.tmp = bytes,
             ("work", "directory") if row.identity == origin.work => totals.work = bytes,
             ("tmp" | "work", _) => return refused(as_json, id),
-            ("trace.json", "file") if crate::trace::load(&owner).is_ok_and(|v| v.is_some()) => {
+            ("trace.json", "file")
+                if !relocated && crate::trace::load(&owner).is_ok_and(|v| v.is_some()) =>
+            {
                 totals.records += bytes
             }
             ("codex-first.json", "file")
-                if origin.codex_turns && crate::hooks::valid_claim(&dir, context.owner) =>
+                if !relocated
+                    && origin.codex_turns
+                    && crate::hooks::valid_claim(&dir, context.owner) =>
             {
                 totals.records += bytes
             }
             (
                 "started.json" | "context.json" | "report.json" | "bill.json" | "receipts.json",
                 "file",
-            ) => totals.records += bytes,
+            ) if !relocated => totals.records += bytes,
             (name, "directory") if name.starts_with("held-") => {
                 let proof = receipts.iter().find(|s| {
                     name.strip_prefix("held-") == Some(&s.token(context.owner))
@@ -341,7 +386,7 @@ fn detail(id: Uuid, as_json: bool) -> i32 {
         println!(
             "{}",
             json!({"schema_version":1,"scope":"run_storage","run_id":id,"storage_run_id":context.owner,
-            "source":context.origin,"complete":complete,"logical_bytes":observed,"temp":temp,"work":work,"records_bytes":totals.records,
+            "source":context.origin,"complete":complete,"relocated":relocated,"records_included":!relocated,"logical_bytes":observed,"temp":temp,"work":work,"records_bytes":totals.records,
             "held_bytes":totals.held,"held_locations":totals.count,"unclassified_bytes":totals.other,"warnings":warnings,
             "read_only":true,"safe_bytes":null,"tool_memory":memory,"entries_seen":data.stats.entries_seen,"skipped_entries":data.scan.skipped_entries})
         );
@@ -364,11 +409,18 @@ fn detail(id: Uuid, as_json: bool) -> i32 {
             size(totals.held),
             totals.count
         );
-        println!(
-            "记录文件    {} · 其他或未核验 {}",
-            size(totals.records),
-            size(totals.other)
-        );
+        if relocated {
+            println!(
+                "其他留存    {} · 本次只计专用目录，不含本机账单和项目共享缓存",
+                size(totals.other)
+            );
+        } else {
+            println!(
+                "记录文件    {} · 其他或未核验 {}",
+                size(totals.records),
+                size(totals.other)
+            );
+        }
         for w in warnings {
             println!("注意        {}", explain(w));
         }

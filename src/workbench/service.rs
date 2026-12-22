@@ -320,6 +320,25 @@ impl Service {
                 self.browse = Some(Arc::new(browse));
                 Ok(value)
             }
+            #[cfg(windows)]
+            "guard_status" | "guard_save" | "guard_off" => {
+                let cwd = PathBuf::from(string(&data, "cwd")?);
+                if !cwd.is_absolute() || !platform::safe_workspace(&cwd) {
+                    return Err("请先选择可访问的本地工作目录".into());
+                }
+                let storage = match &data["storage"] {
+                    Value::Null => None,
+                    Value::String(path) if !path.is_empty() => Some(PathBuf::from(path)),
+                    _ => return Err("请重新选择存储文件夹".into()),
+                };
+                taskfoot::desktop::storage_policy(
+                    &cwd,
+                    &op,
+                    storage,
+                    data["minimum"].as_u64(),
+                    data["reuse"] == true,
+                )
+            }
             "launch" => {
                 let (id, cwd) = launch(&data, proxy)?;
                 if self.workspaces.len() >= 128 {
@@ -467,6 +486,8 @@ fn launch(data: &Value, proxy: &EventLoopProxy<Notice>) -> Result<(Uuid, PathBuf
     if !cwd.is_absolute() || !platform::safe_workspace(&cwd) {
         return Err("请选择可访问的本地工作目录，避开系统目录、主目录和链接".into());
     }
+    #[cfg(windows)]
+    taskfoot::desktop::check_storage(&cwd)?;
     let id = Uuid::new_v4();
     let mut command = Command::new(std::env::current_exe().map_err(|_| "无法定位应用程序")?);
     command

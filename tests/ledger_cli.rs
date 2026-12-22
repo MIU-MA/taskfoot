@@ -1564,3 +1564,279 @@ fn connect_setup_checks_both_before_arming_either_and_can_be_repeated() {
         "prepared"
     );
 }
+
+fn storage(c: &Case) -> PathBuf {
+    let data = c.local.join("外部 private");
+    fs::create_dir(&data).unwrap();
+    let v = c.json(
+        &[
+            "guard",
+            "set",
+            "--storage",
+            data.to_str().unwrap(),
+            "--reuse-cargo",
+        ],
+        0,
+    );
+    assert_eq!(v["enabled"], true);
+    assert_eq!(v["reuse_cargo"], true);
+    assert!(!v.to_string().contains("外部 private"));
+    let mut entries = fs::read_dir(data).unwrap();
+    let p = entries.next().unwrap().unwrap().path();
+    assert!(entries.next().is_none() && p.join("cargo").is_dir());
+    p
+}
+
+#[test]
+fn guard_preserves_space_floor_even_when_a_run_asks_for_less() {
+    let c = Case::new();
+    assert_eq!(c.json(&["guard"], 0)["enabled"], false);
+    assert!(!c.local.join("TaskFoot/guard").exists());
+    let path = c.local.join("empty");
+    fs::create_dir(&path).unwrap();
+    let probe = support::probe();
+    let flags = ["--", probe.to_str().unwrap(), "--count"];
+    let v = c.json(&["guard", "set", "--min-free-gib", "1048576"], 0);
+    assert_eq!(v["allowed"], false);
+    assert_eq!(c.json(&["guard", "status"], 4)["min_free_gib"], 1048576);
+    for args in [
+        vec!["run"],
+        vec!["run", "--min-free-gib", "0"],
+        vec!["run", "--storage", path.to_str().unwrap()],
+    ] {
+        let out = c.call(&[&args[..], &flags[..]].concat(), 4);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("门槛"));
+    }
+    assert_eq!(fs::read_dir(&c.project).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+    assert!(!c.local.join("TaskFoot/runs").exists());
+    assert_eq!(
+        c.hook("orca", "start", "low", "low", 0)["guard_warning"],
+        "low_space"
+    );
+    let codex = c.hook("codex", "UserPromptSubmit", "low", "start", 0);
+    assert!(codex["systemMessage"].as_str().unwrap().contains("门槛"));
+    assert!(!codex.to_string().contains("TASKFOOT_RUN_ID"));
+    assert!(!c.local.join("TaskFoot/runs").exists());
+    assert_eq!(c.json(&["guard", "off"], 0)["enabled"], false);
+    c.call(&[&["run"][..], &flags[..]].concat(), 0);
+    let one = c.json(&["history"], 0);
+    assert_eq!(one["found"], 1);
+    let launch = c
+        .home(one["rows"][0]["run_id"].as_str().unwrap())
+        .join("tmp/launches.txt");
+    assert_eq!(fs::read_to_string(launch).unwrap().lines().count(), 1);
+}
+
+#[test]
+fn guard_counts_same_project_cache_once_and_keeps_receipts_after_off() {
+    let c = Case::new();
+    let pool = storage(&c);
+    fs::write(pool.join("cargo/shared.bin"), [8; 2048]).unwrap();
+    let id = c.run("0");
+    let b = c.json(&["bill", &id], 0);
+    assert_eq!(
+        b["closeout"],
+        json!({"advice":"check_cache","cache_review_bytes":103,"protected_bytes":26})
+    );
+    let p = &b["prevention"];
+    assert_eq!(p["cache_before_bytes"], 2048);
+    assert_eq!(p["cache_after_bytes"], 2048);
+    assert_eq!(p["relocated"], true);
+    let tmp = pool.join(&id).join("tmp");
+    assert!(
+        tmp.join("test/node_modules/.vite/deps/chunk-1.js")
+            .is_file()
+    );
+    assert!(!c.home(&id).join("tmp").exists());
+    for name in ["started.json", "context.json", "report.json", "bill.json"] {
+        let raw = fs::read_to_string(c.home(&id).join(name)).unwrap();
+        assert!(!raw.contains("外部 private") && !raw.contains("合成 workspace"));
+    }
+    let id2 = c.run("7");
+    let failed = c.json(&["bill", &id2], 0);
+    assert_eq!(failed["exit_code"], 7);
+    assert_eq!(failed["closeout"]["advice"], "keep");
+    assert_eq!(failed["closeout"]["cache_review_bytes"], 0);
+    let all = c.json(&["audit"], 0);
+    assert_eq!(all["storage_pools"][0]["logical_bytes"], 2048 + 2 * 139);
+    assert!(!all.to_string().contains("外部 private"));
+    assert_eq!(c.json(&["audit", &id], 0)["records_included"], false);
+    c.json(&["guard", "off"], 0);
+    assert_eq!(c.json(&["bill", &id], 0), b);
+    assert_eq!(c.json(&["verify", &id], 0)["comparable"], true);
+    let preview = c.json(&["plan", &id], 0);
+    let code = preview["items"][0]["confirmation"].as_str().unwrap();
+    let held = c.json(&["quarantine", &id, "--confirm", code], 0);
+    assert_eq!(held["released_bytes"], 0);
+    assert_eq!(c.json(&["audit", &id], 0)["held_bytes"], 103);
+    assert_eq!(c.json(&["vault"], 0)["items"][0]["run_id"], id);
+    c.json(&["restore", &id, "--confirm", code], 0);
+    assert_eq!(c.json(&["verify", &id], 0)["decrease_bytes"], 0);
+    assert_eq!(
+        fs::metadata(pool.join("cargo/shared.bin")).unwrap().len(),
+        2048
+    );
+    assert_eq!(
+        fs::metadata(pool.join(&id).join("work/outputs/result.txt"))
+            .unwrap()
+            .len(),
+        7
+    );
+}
+
+#[test]
+fn guard_rejects_replaced_cache_and_parent_even_when_original_run_returns() {
+    let c = Case::new();
+    let pool = storage(&c);
+    let id = c.run("0");
+    let cache = pool.join("cargo");
+    fs::rename(&cache, pool.join("old")).unwrap();
+    fs::create_dir(&cache).unwrap();
+    let probe = support::probe();
+    let args = [
+        "run",
+        "--",
+        probe.to_str().unwrap(),
+        "--file",
+        "should-not-run",
+        "4",
+    ];
+    c.call(&args, 4);
+    c.json(&["guard"], 4);
+    assert_eq!(
+        fs::read_dir(c.local.join("TaskFoot/runs")).unwrap().count(),
+        1
+    );
+    let other = pool.with_file_name("previous");
+    fs::rename(&pool, &other).unwrap();
+    c.call(&args, 4);
+    fs::create_dir(&pool).unwrap();
+    fs::rename(other.join(&id), pool.join(&id)).unwrap();
+    let rejected = c.json(&["verify", &id], 4);
+    assert!(rejected["decrease_bytes"].is_null());
+    assert_eq!(rejected["warnings"][0], "identity_changed");
+    assert!(c.json(&["audit"], 4)["storage_pools"][0]["logical_bytes"].is_null());
+    c.json(&["audit", &id], 4);
+    c.json(&["show", &id], 0);
+    c.json(&["bill", &id], 0);
+}
+
+#[test]
+fn guard_hosts_share_only_the_explicit_project_cache_and_never_export_its_path() {
+    let c = Case::new();
+    let pool = storage(&c);
+    let a = c.hook("orca", "start", "left", "left", 0);
+    let b = c.hook("orca", "start", "right", "right", 0);
+    for event in [&a, &b] {
+        let env = &event["env"];
+        let id = event["run_id"].as_str().unwrap();
+        assert_eq!(env["CARGO_TARGET_DIR"], json!(pool.join("cargo")));
+        assert_eq!(env["TEMP"], json!(pool.join(id).join("tmp")));
+        assert_eq!(env["TASKFOOT_WORK_DIR"], json!(pool.join(id).join("work")));
+    }
+    assert_ne!(a["env"]["TEMP"], b["env"]["TEMP"]);
+    let mut jobs = Vec::new();
+    for (i, key) in ["left", "right"].iter().enumerate() {
+        let id = [&a, &b][i]["run_id"].as_str().unwrap();
+        fs::write(pool.join(id).join("tmp/test.bin"), vec![7u8; 3 + i * 4]).unwrap();
+        c.hook("orca", "done", key, key, 0);
+        let bill = c.json(&["bill", id], 0);
+        assert_eq!(bill["temp"]["logical_bytes"], 3 + i * 4);
+        assert_eq!(bill["closeout"]["advice"], "keep");
+        assert!(!bill.to_string().contains("外部 private"));
+        jobs.push(id);
+    }
+    let msg = c.hook("codex", "UserPromptSubmit", "mine", "turn", 0);
+    let id = codex_id(&msg);
+    assert!(!jobs.contains(&id.as_str()));
+    let raw = msg.to_string();
+    assert!(raw.contains("CARGO_TARGET_DIR") && raw.contains("TASKFOOT_WORK_DIR"));
+    assert!(!raw.contains("外部 private") && !raw.contains("合成 workspace"));
+    assert!(pool.join(&id).join("work").is_dir());
+    c.hook("codex", "Stop", "mine", "turn", 0);
+    assert_eq!(c.json(&["bill", &id], 0)["prevention"]["reuse_cargo"], true);
+}
+
+#[test]
+fn guard_project_boundary_rules_corruption_and_single_run_do_not_change_settings() {
+    let c = Case::new();
+    let one = c.local.join("one use");
+    fs::create_dir(&one).unwrap();
+    let nested = c.project.join("nested");
+    fs::create_dir(&nested).unwrap();
+    for bad in [
+        c.project.as_path(),
+        nested.as_path(),
+        &*c.local,
+        std::path::Path::new("."),
+    ] {
+        c.json(&["guard", "set", "--storage", bad.to_str().unwrap()], 4);
+    }
+    c.json(&["guard", "set", "--reuse-cargo"], 4);
+    for flags in [
+        &["guard", "set", "--min-free-gib", "1.2"][..],
+        &["guard", "set", "--min-free-gib", "-1"],
+        &["guard", "set", "--min-free-gib", "1048577"],
+        &["guard", "set", "--reuse-cargo", "--reuse-cargo"],
+        &[
+            "run",
+            "--cargo-target",
+            "--reuse-cargo",
+            "--",
+            BIN,
+            "--version",
+        ],
+    ] {
+        c.call(flags, 2);
+    }
+    let key = one.to_str().unwrap();
+    c.call(
+        &[
+            "run",
+            "--storage",
+            key,
+            "--reuse-cargo",
+            "--",
+            BIN,
+            "--version",
+        ],
+        0,
+    );
+    assert!(!c.project.join("target").exists());
+    assert_eq!(c.json(&["guard"], 0)["enabled"], false);
+    c.json(&["guard", "set", "--storage", key, "--reuse-cargo"], 0);
+    let sub = |args: &[&str]| {
+        let out = c.assert(
+            c.cmd()
+                .current_dir(&nested)
+                .args(args)
+                .arg("--json")
+                .output()
+                .unwrap(),
+            0,
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(sub(&["guard"])["enabled"], false);
+    sub(&["guard", "set", "--storage", key, "--reuse-cargo"]);
+    let dirs = fs::read_dir(&one)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect::<Vec<_>>();
+    assert_eq!(dirs.len(), 2);
+    assert_ne!(
+        directory_id(&dirs[0].join("cargo")).unwrap(),
+        directory_id(&dirs[1].join("cargo")).unwrap()
+    );
+    let area = c.local.join("TaskFoot/guard");
+    c.json(&["guard", "set", "--storage", area.to_str().unwrap()], 4);
+    for entry in fs::read_dir(&area).unwrap().flatten() {
+        if entry.file_name().to_str().unwrap().starts_with("project-") {
+            fs::write(entry.path(), b"not json").unwrap();
+        }
+    }
+    c.json(&["guard"], 4);
+    c.call(&["run", "--", BIN, "--version"], 4);
+    assert_eq!(c.json(&["history"], 0)["found"], 1);
+}

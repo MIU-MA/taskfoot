@@ -81,14 +81,16 @@ fn append_argument(line: &mut Vec<u16>, arg: &OsStr) {
     }
 }
 
-fn environment(spec: &RunSpec, temp: &Path, cargo_target: bool) -> Vec<u16> {
+fn environment(spec: &RunSpec, temp: &Path, cargo_target: super::Target<'_>) -> Vec<u16> {
     let mut updates: Vec<(&str, OsString)> = vec![
         ("TEMP", temp.into()),
         ("TMP", temp.into()),
         ("TASKFOOT_RUN_ID", spec.run_id.to_string().into()),
         ("TASKFOOT_WORK_DIR", temp.with_file_name("work").into()),
     ];
-    if cargo_target {
+    if let super::Target::Reuse(path, _) = cargo_target {
+        updates.push(("CARGO_TARGET_DIR", path.into()));
+    } else if matches!(cargo_target, super::Target::Isolated) {
         updates.push((
             "CARGO_TARGET_DIR",
             temp.with_file_name("work").join("cargo-target").into(),
@@ -147,10 +149,16 @@ impl Drop for Attributes {
 pub(super) fn suspended(
     spec: &RunSpec,
     temp: &Path,
-    cargo_target: bool,
+    cargo_target: super::Target<'_>,
 ) -> io::Result<(OwnedHandle, OwnedHandle, Instant)> {
     let mut line = command_line(spec)?;
-    let _guard = crate::disk::prepare_launch(temp, cargo_target)?;
+    let _guard =
+        crate::disk::prepare_launch(temp, matches!(cargo_target, super::Target::Isolated))?;
+    let _cache = if let super::Target::Reuse(path, id) = cargo_target {
+        Some(crate::disk::selection::directory(path, id).map_err(|_| io::ErrorKind::InvalidInput)?)
+    } else {
+        None
+    };
     let block = environment(spec, temp, cargo_target);
     let mut stdio = Vec::with_capacity(3);
     let mut startup = STARTUPINFOEXW::default();

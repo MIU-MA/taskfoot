@@ -23,6 +23,31 @@ pub struct Start {
     pub started_at: String,
     pub(crate) home: DirectoryId,
     pub temp: DirectoryId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) guard: Option<crate::guard::Binding>,
+}
+
+impl Start {
+    pub(crate) fn data_id(&self) -> DirectoryId {
+        self.guard
+            .as_ref()
+            .and_then(|g| g.location.as_ref())
+            .map_or(self.home, |s| s.home)
+    }
+
+    pub(crate) fn data_path(&self, dir: &StateDir) -> io::Result<PathBuf> {
+        match self.guard.as_ref().and_then(|g| g.location.as_ref()) {
+            Some(s) => crate::guard::data_path(s, self.run_id),
+            None => Ok(dir.path.clone()),
+        }
+    }
+
+    pub(crate) fn pin_data(&self, dir: &StateDir) -> io::Result<disk::selection::Pinned> {
+        if let Some(s) = self.guard.as_ref().and_then(|g| g.location.as_ref()) {
+            return crate::guard::pin_location(s, self.run_id);
+        }
+        disk::selection::directory(&dir.path, self.home).map_err(|_| invalid())
+    }
 }
 
 pub struct History {
@@ -65,13 +90,20 @@ impl StateDir {
     pub(crate) fn connections(create: bool) -> io::Result<Self> {
         Self::in_area(None, create, "connections")
     }
+    pub(crate) fn guard(create: bool) -> io::Result<Self> {
+        Self::in_area(None, create, "guard")
+    }
     pub(crate) fn space(create: bool) -> io::Result<Self> {
         Self::in_area(None, create, "space")
     }
-    /// Only the storage journal can be replaced here. Never take a file
+    /// Only private settings and space journals use a writer lock. Never take a file
     /// name from the journal itself. Serialize compare-and-publish on disk.
     pub(crate) fn lock_space(&self) -> io::Result<File> {
-        if self.path.file_name().is_none_or(|n| n != "space") {
+        if self
+            .path
+            .file_name()
+            .is_none_or(|n| n != "space" && n != "guard")
+        {
             return Err(invalid());
         }
         let guard = OpenOptions::new()
@@ -164,6 +196,7 @@ impl StateDir {
     }
     pub(crate) fn publish_bytes(&self, name: &str, data: &[u8], replace: bool) -> io::Result<()> {
         let replace_allowed = match self.path.file_name().and_then(|n| n.to_str()) {
+            Some("guard") => name.starts_with("project-") && name.ends_with(".json"),
             Some("connections") => name.starts_with("orca-") && name.ends_with(".json"),
             Some("space") => matches!(name, crate::space::JOURNAL_FILE | crate::space::GROWTH_FILE),
             _ => false,
@@ -243,10 +276,22 @@ fn publish_staged(file: &File, target: &Path, replace: bool) -> io::Result<()> {
 }
 
 pub fn begin(run_id: Uuid, label: String) -> io::Result<History> {
+    begin_with(run_id, label, None)
+}
+pub(crate) fn begin_with(
+    run_id: Uuid,
+    label: String,
+    plan: Option<&crate::guard::Plan>,
+) -> io::Result<History> {
     let dir = StateDir::open(run_id, true)?;
-    let tmp = dir.path.join("tmp");
+    let placement = plan.map(|p| p.create(run_id)).transpose()?;
+    let data = placement
+        .as_ref()
+        .and_then(|v| v.1.as_ref())
+        .map_or(dir.path.as_path(), |p| p.path());
+    let tmp = data.join("tmp");
     fs::create_dir(&tmp)?;
-    fs::create_dir(dir.path.join("work"))?;
+    fs::create_dir(data.join("work"))?;
     let start = Start {
         schema_version: 1,
         run_id,
@@ -256,6 +301,7 @@ pub fn begin(run_id: Uuid, label: String) -> io::Result<History> {
             .map_err(|_| invalid())?,
         home: disk::directory_id(&dir.path)?,
         temp: disk::directory_id(&tmp)?,
+        guard: placement.map(|v| v.0),
     };
     dir.publish("started.json", &start)?;
     Ok(History {
@@ -341,6 +387,7 @@ pub(crate) fn registration(id: Uuid) -> io::Result<(StateDir, Start)> {
     let dir = StateDir::open(id, false)?;
     let start: Start = dir.read_limited("started.json", 32 * 1024)?;
     if start.schema_version != 1
+        || start.guard.as_ref().is_some_and(|b| !b.valid(start.temp))
         || start.run_id != id
         || start.label.is_empty()
         || start.label.len() > 256
@@ -373,8 +420,8 @@ pub fn load(id: Uuid) -> io::Result<History> {
         Err(e) => return Err(e),
     };
     Ok(History {
+        tmp: start.data_path(&dir)?.join("tmp"),
         start,
-        tmp: dir.path.join("tmp"),
         report,
     })
 }
@@ -414,6 +461,8 @@ pub(crate) fn list_ids() -> io::Result<Vec<Uuid>> {
 }
 
 pub fn measure(h: &History) -> Result<ScanResult, &'static str> {
+    let dir = checked(&h.start).map_err(|_| "identity_changed")?;
+    let _pin = h.start.pin_data(&dir).map_err(|_| "identity_changed")?;
     let matches = || disk::directory_id(&h.tmp).is_ok_and(|id| id == h.start.temp);
     if !matches() {
         return Err("identity_changed");
@@ -551,6 +600,7 @@ mod tests {
             started_at: fixture.started_at,
             home: id,
             temp: id,
+            guard: None,
         };
         let process = RunObservation {
             exit_code: Some(7),

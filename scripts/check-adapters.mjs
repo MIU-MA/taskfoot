@@ -16,6 +16,7 @@ const project = dirname(dirname(fileURLToPath(import.meta.url)))
 const target = join(project, 'target')
 const args = process.argv.slice(2)
 const release = args.includes('--release')
+const guarded = args.includes('--guard')
 const bin = join(target, release ? 'release' : 'debug', 'taskfoot.exe')
 const probe = join(dirname(bin), 'examples', 'taskfoot_probe.exe')
 const sample = args.includes('--sample') && resolve(args[args.indexOf('--sample') + 1])
@@ -115,6 +116,24 @@ async function checkOrca() {
   assert.equal(await start('right'), undefined)
   assert.equal(state(cwd).configuration, 'prepared')
   prepare(rightDir)
+  let rightPool
+  if (guarded) {
+    // The real host can continue, but it must never be given a fallback
+    // directory or a misleading receipt when the configured drive is low.
+    use(rightDir, 'guard', 'set', '--min-free-gib', '1048576')
+    const previous = notes.length
+    assert.equal(await start('right'), undefined)
+    assert.equal(notes.length, previous + 1)
+    assert.match(notes.pop(), /余量低于门槛/)
+    assert.equal(cli('history').found, 0)
+    const root = join(local, 'external build')
+    mkdirSync(root)
+    use(rightDir, 'guard', 'set', '--storage', root, '--reuse-cargo')
+    const pools = readdirSync(root)
+    assert.equal(pools.length, 1)
+    assert.match(pools[0], /^TaskFoot-[0-9a-f]{32}$/)
+    rightPool = join(root, pools[0])
+  }
   const began = performance.now()
   const [left, right] = await Promise.all([start('left'), start('right')])
   const launchTime = Math.round(performance.now() - began)
@@ -123,7 +142,14 @@ async function checkOrca() {
   for (const [i, env] of [left, right].entries()) {
     assert.equal(env.SENTINEL, marker)
     assert.match(env.TASKFOOT_RUN_ID, /^[0-9a-f-]{36}$/)
-    const home = runHome(env.TASKFOOT_RUN_ID)
+    const home = rightPool && i ? join(rightPool, env.TASKFOOT_RUN_ID) : runHome(env.TASKFOOT_RUN_ID)
+    if (rightPool && i) {
+      assert.equal(env.CARGO_TARGET_DIR, join(rightPool, 'cargo'))
+      assert(!existsSync(join(runHome(env.TASKFOOT_RUN_ID), 'tmp')))
+      setSize(join(env.CARGO_TARGET_DIR, 'synthetic.bin'), 4096)
+    } else {
+      assert(!('CARGO_TARGET_DIR' in env))
+    }
     assert.equal(env.TEMP, join(home, 'tmp'))
     assert.equal(env.TMP, env.TEMP)
     assert.equal(env.TASKFOOT_WORK_DIR, join(home, 'work'))
@@ -153,6 +179,14 @@ async function checkOrca() {
   assert.equal(cli('bill', left.TASKFOOT_RUN_ID).temp.logical_bytes, 3 * mib)
   assert.equal(state(cwd).latest.temp_bytes, 12 * mib)
   assert.equal(state(rightDir).latest.temp_bytes, 7 * mib)
+  if (guarded) {
+    const b = cli('bill', right.TASKFOOT_RUN_ID)
+    assert.equal(b.prevention.cache_before_bytes, 0)
+    assert.equal(b.prevention.cache_after_bytes, 4096)
+    assert.equal(b.closeout.advice, 'keep')
+    assert(!JSON.stringify([notes, b]).includes('external build'))
+    console.log('Guard  low-space pass-through, only one workspace redirected, cache listed separately')
+  }
   // Existing grants must not silently transfer to a replacement directory.
   renameSync(rightDir, join(local, 'moved peer'))
   mkdirSync(rightDir)
@@ -173,12 +207,25 @@ function checkCodex() {
     hook_event_name: name, session_id: 'session', turn_id: turn, cwd,
     prompt: marker, transcript_path: marker, last_assistant_message: marker
   }).stdout)
+  let pool
   for (let i = 0; i < 3; ++i) {
+    if (guarded && i === 2) {
+      const root = join(local, 'external Codex')
+      mkdirSync(root)
+      cli('guard', 'set', '--storage', root, '--reuse-cargo')
+      pool = join(root, readdirSync(root)[0])
+    }
     const input = event('UserPromptSubmit', String(i))
     const id = input.hookSpecificOutput.additionalContext.match(/[a-f0-9-]{36}/)[0]
+    const home = pool ? join(pool, id) : runHome(id)
+    if (pool) {
+      assert(input.hookSpecificOutput.additionalContext.includes('CARGO_TARGET_DIR'))
+      assert(!JSON.stringify(input).includes('external Codex'))
+      assert(!existsSync(join(runHome(id), 'tmp')))
+    }
     if (i !== 1) {
-      setSize(join(runHome(id), 'tmp', 'one.bin'), i ? 23 * mib : 4 * mib)
-      setSize(join(runHome(id), 'work', 'two.bin'), i ? 12 * mib : 2 * mib)
+      setSize(join(home, 'tmp', 'one.bin'), i ? 23 * mib : 4 * mib)
+      setSize(join(home, 'work', 'two.bin'), i ? 12 * mib : 2 * mib)
     }
     const done = event(i === 1 ? 'Interrupt' : 'Stop', String(i))
     assert(done.systemMessage.includes(id))
@@ -188,6 +235,12 @@ function checkCodex() {
     assert.equal(bill.outcome, i === 1 ? 'interrupted' : 'stopped')
     assert.equal(bill.recoverable_count, 0)
     assert.equal(bill.cpu_ms, null)
+    if (pool) {
+      assert.equal(bill.temp.logical_bytes, 23 * mib)
+      assert.equal(bill.prevention.relocated, true)
+      assert(!JSON.stringify([done, bill]).includes('external Codex'))
+      cli('guard', 'off')
+    }
   }
   console.log('Codex  three submitted turns, Stop and Interrupt, no prompt in history')
 }

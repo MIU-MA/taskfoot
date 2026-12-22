@@ -11,7 +11,10 @@ pub const VERSION: &str = concat!(
 pub const HELP: &str = " · Windows 任务内存与磁盘追踪
   taskfoot space [--discover | --root <dir>] [--read-only] [--json]
   taskfoot space --today [--json]
-  taskfoot run [--label <name>] [--watch 0|2..3600] [--cargo-target] [--brief] -- <exe> [args…]
+  taskfoot guard [status | off] [--json]
+  taskfoot guard set [--storage <dir>] [--min-free-gib N] [--reuse-cargo] [--json]
+  taskfoot run [--label <name>] [--watch 0|2..3600] [--cargo-target] [--brief]
+               [--storage <dir>] [--min-free-gib N] [--reuse-cargo] -- <exe> [args…]
   taskfoot trace <run-id> [--now [--top 1..128]] [--json]
   taskfoot scan --root <dir> [--deep] [--top N] [--space [--by-allocated] [--out <new.html>]] [--details] [--json]
                 [--max-entries N] [--max-seconds N]
@@ -64,6 +67,8 @@ run 默认在根命令退出时取一次轻量快照，不额外等待。加 --w
 trace 在运行中查看最近采样，结束后查看历史走势。--now 只读复测登记目录。不按旧 PID 查询当前进程。
 trace --now 加 --top N 按 NTFS 分配量列当前文件，排除保护项和硬链接。仅本次输出含相对文件名，分享前请复核。
 run --brief 缩短终端摘要，仍保存完整账单。可用 taskfoot bill <run-id> 或 taskfoot-gui --bill <run-id> 查看。
+guard set 只为当前工作目录保存防护。--storage 选择项目外已有的本地文件夹。
+--min-free-gib 在启动前检查存储盘余量，不限制运行中写入。--reuse-cargo 需要指定存储区，限可信项目。
 run --cargo-target 仅为这次运行设置 CARGO_TARGET_DIR 到独立工作目录，可能触发重编译。
 默认最多 20 万项或 30 秒，--deep 最多 100 万项或 120 秒。自定义上限为 100 万项和 300 秒。
 仅观察指定目录或任务专用 TEMP/TMP。复核量不等于可释放空间。

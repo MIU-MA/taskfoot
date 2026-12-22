@@ -165,6 +165,7 @@ function Invoke-TaskFootVisualTest([string]$Case) {
     $cwd = New-TaskFootTestDirectory $target $name
     $state = New-TaskFootTestDirectory $cwd 'state'
     $temp = New-TaskFootTestDirectory $cwd 'scratch'
+    if ($Case -eq 'starter') { $null = New-TaskFootTestDirectory $cwd 'demo-project' }
     Write-Host "$Case output: $cwd"
     $lock = $null
     $job = $null

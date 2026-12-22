@@ -13,6 +13,8 @@ mod connect;
 #[cfg(windows)]
 mod git_check;
 #[cfg(windows)]
+mod guard;
+#[cfg(windows)]
 mod hooks;
 #[cfg(windows)]
 mod ledger;

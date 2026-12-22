@@ -1,5 +1,5 @@
 //! Typed entry points shared with the Windows desktop. No JSON round trips,
-//! subprocess wrappers, implicit scans, persistent preferences or global chdir.
+//! subprocess wrappers, implicit scans or global chdir. Guard writes require an explicit save.
 use crate::{contracts::Comparison, disk::SpaceRow, locations, report, store};
 use std::io;
 use uuid::Uuid;
@@ -57,11 +57,14 @@ pub struct Historical {
     pub processes: Vec<crate::contracts::Remaining>,
     pub further_processes: bool,
     pub recorded_after_ms: Option<u64>,
+    pub prevention: Option<serde_json::Value>,
+    pub closeout: Option<serde_json::Value>,
 }
 
 pub fn historical(id: Uuid) -> io::Result<Historical> {
     let history = store::load(id)?;
     let row = crate::timeline::row(&history)?;
+    let bill = crate::ledger::get(&history).ok();
     let tmp = match crate::ledger::context(&history) {
         Ok(ctx) if ctx.origin == row.source && ctx.owner != id => {
             store::load(ctx.owner).ok().map(|v| v.tmp)
@@ -89,6 +92,14 @@ pub fn historical(id: Uuid) -> io::Result<Historical> {
         processes,
         further_processes,
         recorded_after_ms,
+        prevention: bill
+            .as_ref()
+            .and_then(|b| b.prevention.as_ref())
+            .map(|v| serde_json::json!(v)),
+        closeout: bill
+            .as_ref()
+            .and_then(|b| b.closeout.as_ref())
+            .map(|v| serde_json::json!(v)),
     })
 }
 
@@ -123,6 +134,33 @@ pub fn tracking(
         row.resources = crate::trace::synopsis(t, a);
     }
     Ok((row, data))
+}
+
+/// The launch form may query one explicitly selected directory. Changes
+/// stay in this account's private registry and never touch the workspace.
+pub fn storage_policy(
+    cwd: &std::path::Path,
+    action: &str,
+    storage: Option<std::path::PathBuf>,
+    minimum: Option<u64>,
+    reuse_cargo: bool,
+) -> Result<serde_json::Value, String> {
+    use crate::guard::{Action, Options, configure};
+    let change = match action {
+        "guard_status" => Action::Status,
+        "guard_off" => Action::Off,
+        "guard_save" if minimum.is_some() => Action::Set(Options {
+            storage,
+            min_free_gib: minimum,
+            reuse_cargo,
+        }),
+        _ => return Err("请填写有效的启动门槛".into()),
+    };
+    configure(cwd, change, true)
+}
+
+pub fn check_storage(cwd: &std::path::Path) -> Result<(), String> {
+    crate::guard::prepare(cwd, &Default::default(), false).map(|_| ())
 }
 
 pub fn guidance(row: &SpaceRow, busy: bool) -> &'static str {
@@ -162,10 +200,11 @@ pub fn isolated(
     let denied = || io::Error::from(io::ErrorKind::InvalidData);
     let history = store::load(id)?;
     let home = store::checked(&history.start)?;
+    let data = history.start.pin_data(&home)?;
     let seals = home.read::<Vec<crate::disk::safety::Seal>>("receipts.json")?;
     let proof = seals
         .into_iter()
-        .find(|s| s.token(id) == key && s.held_at(&home.path, id))
+        .find(|s| s.token(id) == key && s.held_at(data.path(), id))
         .ok_or_else(denied)?;
     if !decide(id, &Manage::Plan, None)
         .map_err(|_| denied())?
@@ -174,7 +213,7 @@ pub fn isolated(
     {
         return Err(denied());
     }
-    Ok((home.path.join(format!("held-{key}")), proof))
+    Ok((data.path().join(format!("held-{key}")), proof))
 }
 
 /// Keep the web engine's own state separate from task records and reject
@@ -215,6 +254,7 @@ pub fn task_location(
         return Ok((h.tmp, h.start.temp));
     }
     let (owner, registered) = crate::ledger::observation_owner(&h, row.source, row.codex_turns)?;
+    let _pin = owner.start.pin_data(&store::checked(&owner.start)?)?;
     Ok(if work {
         (owner.tmp.with_file_name("work"), registered.work)
     } else {

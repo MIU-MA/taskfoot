@@ -7,6 +7,7 @@ param(
     [Parameter(ParameterSetName='Check', Mandatory)][switch]$Check,
     [Parameter(ParameterSetName='BenchWorkflow', Mandatory)][switch]$BenchWorkflow,
     [Parameter(ParameterSetName='BenchHooks', Mandatory)][switch]$BenchHooks,
+    [Parameter(ParameterSetName='BenchPrevention', Mandatory)][switch]$BenchPrevention,
     [string]$Toolchain
 )
 
@@ -121,6 +122,13 @@ try {
         "--remap-path-prefix=$repository=."
     ) -join [char]31
     Set-TaskFootProcessVariable CARGO_ENCODED_RUSTFLAGS $flags
+    if ($BenchPrevention) {
+        & $cargo build --locked --offline --release --target-dir target --bin taskfoot
+        if ($LASTEXITCODE) { throw 'Failed to build taskfoot' }
+        & $cargo run --locked --offline --release --target-dir target --example bench_workflow -- --prevention
+        if ($LASTEXITCODE) { throw 'Prevention benchmark failed' }
+        return
+    }
     if ($BenchHooks) {
         & $cargo build --locked --offline --release --target-dir target --bin taskfoot --example bench_hooks
         if ($LASTEXITCODE) { throw 'Failed to build the hook benchmark' }

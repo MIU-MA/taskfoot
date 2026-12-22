@@ -95,11 +95,17 @@ fn history(id: Uuid, verify: bool, json: bool) -> i32 {
 pub(crate) fn run(label: String, spec: RunSpec, options: cli::RunOptions) -> i32 {
     let cli::RunOptions {
         cargo_target,
+        guard,
         brief,
         watch,
     } = options;
     let id = spec.run_id;
-    let Ok(h) = store::begin(id, label) else {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let plan = match crate::guard::prepare(&cwd, &guard, cargo_target) {
+        Ok(v) => v,
+        Err(e) => return failure(false, 4, "guard_blocked", &e),
+    };
+    let Ok(h) = store::begin_with(id, label, plan.as_ref()) else {
         return failure(
             false,
             2,
@@ -107,7 +113,6 @@ pub(crate) fn run(label: String, spec: RunSpec, options: cli::RunOptions) -> i32
             "无法安全建立本地状态或专用临时目录，程序未启动",
         );
     };
-    let cwd = std::env::current_dir().unwrap_or_default();
     let Ok(context) = ledger::register(
         &h,
         ledger::Source::Command,
@@ -141,8 +146,21 @@ pub(crate) fn run(label: String, spec: RunSpec, options: cli::RunOptions) -> i32
             "已为子进程设置独立 CARGO_TARGET_DIR，可能触发重编译，工作产物将保留。"
         ));
     }
-    let Ok((process, elapsed, tail)) = runner::tracked(&spec, &h.tmp, cargo_target, &mut recorder)
-    else {
+    if let Some(p) = &plan {
+        if let Err(e) = p.check() {
+            return failure(false, 4, "guard_blocked", &e);
+        }
+        if !brief {
+            diagnostic(format_args!("启动防护    {}", p.preview()));
+        }
+    }
+    let pool = plan.as_ref().and_then(|p| p.cache());
+    let target = match &pool {
+        Some((path, id)) => runner::Target::Reuse(path, *id),
+        None if cargo_target => runner::Target::Isolated,
+        None => runner::Target::Inherit,
+    };
+    let Ok((process, elapsed, tail)) = runner::tracked(&spec, &h.tmp, target, &mut recorder) else {
         return failure(
             false,
             2,
@@ -253,6 +271,7 @@ pub fn dispatch(args: Vec<std::ffi::OsString>) -> i32 {
             0
         }
         Action::Run(label, spec, options) => run(label, spec, options),
+        Action::Guard(action) => crate::guard::cli(action, json),
         Action::Space(scope, save) => crate::space::run(scope, save, json),
         Action::Hook(source, bound) => hooks::handle(source, bound),
         Action::Connect(mode) => crate::connect::run(mode, json),

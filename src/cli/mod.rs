@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 pub enum Action {
     Help,
+    Guard(crate::guard::Action),
     Hook(crate::ledger::Source, bool),
     Connect(crate::connect::Mode),
     Version,
@@ -27,6 +28,7 @@ pub enum Action {
 
 #[derive(Default)]
 pub struct RunOptions {
+    pub guard: crate::guard::Options,
     pub cargo_target: bool,
     pub brief: bool,
     pub watch: Option<u64>,
@@ -205,8 +207,11 @@ pub fn parse(mut args: Vec<OsString>) -> Option<(Action, bool)> {
                     }
                     label = Some(text);
                 }
-                _ => return None,
+                field => options.guard.parse_field(field, &mut iter)?,
             }
+        }
+        if options.cargo_target && options.guard.reuse_cargo {
+            return None;
         }
         let exe = iter.next()?;
         if exe.is_empty() {
@@ -230,6 +235,7 @@ pub fn parse(mut args: Vec<OsString>) -> Option<(Action, bool)> {
         args.remove(args.iter().position(|a| a == "--json")?);
     }
     let action = match command.as_str() {
+        "guard" => Action::Guard(crate::guard::parse(args)?),
         "space" => {
             if args.as_slice() == [std::ffi::OsStr::new("--today")] {
                 return Some((Action::Space(crate::space::Scope::Today, false), json));

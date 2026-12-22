@@ -64,7 +64,34 @@ fn start(
             return Err(ledger::invalid());
         }
     }
-    let h = match store::begin(id, ledger::source(source).to_owned()) {
+    // This is an advisory interface. Only an explicit run owns command launch.
+    // Never block a host session or retry a user's command on an unavailable drive.
+    let plan = if id == owner {
+        match crate::guard::prepare(&input.cwd, &Default::default(), false) {
+            Ok(p) => p,
+            Err(e) => {
+                let low = e.starts_with(crate::guard::LOW);
+                let warning = if low {
+                    "TaskFoot 检测到存储盘余量低于门槛，未分配专用目录。请先核对空间，暂缓大批量写入。"
+                } else {
+                    "TaskFoot 存储位置不可用，本轮未分配专用目录。请先核对防护设置。"
+                };
+                return Ok(if source == Source::Codex {
+                    json!({"systemMessage":warning,"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":warning}})
+                } else {
+                    json!({"guard_warning":if low{"low_space"}else{"storage_unavailable"}})
+                });
+            }
+        }
+    } else {
+        None
+    };
+    let created = if plan.is_some() {
+        store::begin_with(id, ledger::source(source).to_owned(), plan.as_ref())
+    } else {
+        store::begin(id, ledger::source(source).to_owned())
+    };
+    let h = match created {
         Ok(h) => {
             ledger::register(
                 &h,
@@ -102,12 +129,13 @@ fn start(
         }
         Err(e) => return Err(e),
     };
+    let _data = h.start.pin_data(&store::checked(&h.start)?)?;
     if source == Source::Codex {
         // A command hook cannot set the parent process environment. Keep the
         // additional context independent of untrusted files, labels and paths.
-        let message = format!(
+        let message = crate::guard::suggestion(&h).unwrap_or_else(||format!(
             r#"TaskFoot 已登记本轮 {id}。本轮如需临时文件，在合适的 Windows PowerShell 构建或测试进程内可使用以下进程级环境，保留原工作目录。$env:TASKFOOT_RUN_ID='{id}'; $env:TASKFOOT_WORK_DIR=Join-Path $env:LOCALAPPDATA 'TaskFoot\runs\{id}\work'; $env:TEMP=$env:TMP=Join-Path $env:LOCALAPPDATA 'TaskFoot\runs\{id}\tmp'。保持项目配置不变。"#
-        );
+        ));
         return Ok(
             json!({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":message}}),
         );
@@ -125,6 +153,11 @@ fn start(
         // Only the local Orca bridge receives env values, never report exports.
         out["env"] =
             json!({"TEMP":h.tmp,"TMP":h.tmp,"TASKFOOT_WORK_DIR":work,"TASKFOOT_RUN_ID":id});
+        if let Some(g) = &h.start.guard
+            && let Some(cache) = g.cache()?
+        {
+            out["env"]["CARGO_TARGET_DIR"] = json!(cache);
+        }
     }
     Ok(out)
 }
@@ -167,6 +200,11 @@ fn finish(
         ledger::amount(bill.work.as_ref()),
         bill.git_after.summary()
     );
+    let summary = if let Some(p) = &bill.prevention {
+        format!("{summary}\n{}", p.describe())
+    } else {
+        summary
+    };
     Ok(if source == Source::Codex {
         json!({"systemMessage":summary})
     } else {

@@ -195,11 +195,15 @@ pub fn vault_records() -> std::io::Result<Vault> {
     let mut entries = vec![];
     let mut uncertain = 0usize;
     for id in ids {
-        let Ok((dir, _)) = store::registration(id) else {
+        let Ok((dir, start)) = store::registration(id) else {
             uncertain += 1;
             continue;
         };
-        let Ok(children) = std::fs::read_dir(&dir.path) else {
+        let Ok(data) = start.pin_data(&dir) else {
+            uncertain += 1;
+            continue;
+        };
+        let Ok(children) = std::fs::read_dir(data.path()) else {
             uncertain += 1;
             continue;
         };
@@ -227,7 +231,7 @@ pub fn vault_records() -> std::io::Result<Vault> {
             let receipt = (receipts.len() <= 128)
                 .then(|| receipts.iter().find(|s| s.token(id) == token))
                 .flatten();
-            if let Some(proof) = receipt.filter(|s| s.held_at(&dir.path, id)) {
+            if let Some(proof) = receipt.filter(|s| s.held_at(data.path(), id)) {
                 entries.push((id, Some(proof.clone())));
             } else {
                 entries.push((id, None));
@@ -422,13 +426,17 @@ pub fn decide(
         }
         Ok(())
     })();
+    let data = h
+        .start
+        .pin_data(&dir)
+        .map_err(|_| Denied::Check("identity_changed"))?;
     let mut decisions = Vec::new();
     for proof in &proofs {
         let confirmation = proof.token(id);
         if token.is_some_and(|t| t != &confirmation) {
             continue;
         }
-        let apply = |what| safety::apply(&dir.path, h.start.temp, id, proof, what);
+        let apply = |what| safety::apply(data.path(), h.start.temp, id, proof, what);
         let result = match intent {
             Intent::Preview => apply(intent).and_then(|s| {
                 if s == "eligible" {

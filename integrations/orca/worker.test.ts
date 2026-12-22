@@ -199,3 +199,26 @@ test('missing terminal, inherited binding and bridge failure all leave the event
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })
+
+test('storage guard keeps the terminal unchanged on a low-space warning or an unrelated cache', async () => {
+  const event = { ...launch, env: { EXAMPLE: 'kept', Temp: 'old', Cargo_Target_Dir: 'inherited' } }
+  const tmp = 'D:\\scratch\\TaskFoot-fixture\\turn\\tmp'
+  const run = { ...dirs, TEMP: tmp, TMP: tmp, TASKFOOT_WORK_DIR: 'D:\\scratch\\TaskFoot-fixture\\turn\\work' }
+  const cache = 'D:\\scratch\\TaskFoot-fixture\\cargo'
+  for (const [result, useCache] of [
+    [{ guard_warning: 'low_space' }, false],
+    [{ guard_warning: 'storage_unavailable' }, false],
+    [{ run_id: 'registered', env: { ...run, CARGO_TARGET_DIR: 'D:\\elsewhere\\cargo' } }, false],
+    [{ run_id: 'registered', env: { ...run, CARGO_TARGET_DIR: cache, INJECT: 'no' } }, true]
+  ] as const) {
+    const host = mockHost({ settings, results: { 'workspace.list': { workspaces: [ws], truncated: false } } })
+    const worker = await mountWorker({ default(orca) {
+      main.register(orca, async () => result)
+    } }, { host })
+    const response = await worker.hooks.fire('agent.launch.before', event)
+    const changed = { ...event, env: { ...run, EXAMPLE: 'kept', CARGO_TARGET_DIR: cache } }
+    assert.deepEqual(response, { kind: 'continue', event: useCache ? changed : event })
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  }
+})

@@ -88,8 +88,45 @@ impl From<&ScanResult> for Usage {
     }
 }
 
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Advice {
+    Keep,
+    Empty,
+    Review,
+    CheckCache,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Closeout {
+    pub advice: Advice,
+    pub cache_review_bytes: u64,
+    pub protected_bytes: u64,
+}
+
+impl Closeout {
+    fn summary(&self, id: Uuid) -> String {
+        let cache = crate::report::size(self.cache_review_bytes);
+        let protected = crate::report::size(self.protected_bytes);
+        match self.advice {
+            Advice::CheckCache => {
+                format!("收尾检查    {cache} 可复核缓存 · 先核验 taskfoot plan {id}")
+            }
+            Advice::Empty => "收尾检查    两个专用目录没有文件留存。".into(),
+            Advice::Keep => format!("收尾检查    先保留，核对保护原因 · 受保护 {protected}"),
+            Advice::Review => format!(
+                "收尾检查    保留成果及未知文件 · 受保护 {protected} · 复测 taskfoot audit {id}"
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Bill {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prevention: Option<crate::guard::Evidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closeout: Option<Closeout>,
     #[serde(default)]
     pub codex_turns: bool,
     #[serde(default)]
@@ -169,7 +206,7 @@ pub fn register(
         origin,
         registration,
         owner,
-        work: disk::directory_id(&state.path.join("work"))?,
+        work: disk::directory_id(&h.tmp.with_file_name("work"))?,
         cwd,
         git_before,
         git_ref,
@@ -193,6 +230,12 @@ pub fn context(h: &History) -> io::Result<Context> {
 pub fn get(h: &History) -> io::Result<Bill> {
     let b: Bill = store::checked(&h.start)?.read("bill.json")?;
     if b.schema_version != 1
+        || b.prevention.as_ref().is_some_and(|p| !p.valid())
+        || b.closeout.as_ref().is_some_and(|c| {
+            (c.advice == Advice::CheckCache) != (b.recoverable_count > 0)
+                || (!b.holds.is_empty() && c.advice != Advice::Keep)
+                || c.cache_review_bytes > b.temp.as_ref().map_or(0, |t| t.review_bytes)
+        })
         || (b.codex_turns && b.source != Source::Orca)
         || b.run_id != h.start.run_id
         || b.label != h.start.label
@@ -318,25 +361,30 @@ pub fn account(
     {
         return Err(invalid());
     }
+    let pinned = store::checked(&owner.start)
+        .and_then(|d| owner.start.pin_data(&d))
+        .ok();
     let temp_path = &owner.tmp;
     let work_path = owner.tmp.with_file_name("work");
     let mut limit = Budget::default();
     if ctx.origin != Source::Command {
         limit.max_duration = std::time::Duration::from_secs(6);
     }
-    let observed = if record.is_none() && !skip {
+    let observed = if record.is_none() && !skip && pinned.is_some() {
         scan_at(temp_path, owner.start.temp, limit)
     } else {
         None
     };
     let temp = record.map(|r| &r.scan).or(observed.as_ref());
-    let work = if skip {
+    let work = if skip || pinned.is_none() {
         None
     } else {
         scan_at(&work_path, original.work, limit)
     };
     let (checks, seals) = temp
-        .filter(|_| disk::directory_id(temp_path).ok() == Some(owner.start.temp))
+        .filter(|_| {
+            pinned.is_some() && disk::directory_id(temp_path).ok() == Some(owner.start.temp)
+        })
         .map(|s| safety::inspect(temp_path, s, 64))
         .unwrap_or_default();
     let (work_checks, _) = work
@@ -395,13 +443,37 @@ pub fn account(
     if temp.is_some_and(contains_sensitive) {
         holds.push("sensitive_present".into());
     }
-    if disk::directory_id(temp_path).ok() != Some(owner.start.temp)
+    if pinned.is_none()
+        || disk::directory_id(temp_path).ok() != Some(owner.start.temp)
         || disk::directory_id(&work_path).ok() != Some(original.work)
     {
         holds.push("identity_changed".into())
     }
     let proofs: Vec<Seal> = if holds.is_empty() { seals } else { vec![] };
+    let advice = if !holds.is_empty() {
+        Advice::Keep
+    } else if !proofs.is_empty() {
+        Advice::CheckCache
+    } else if temp.is_some_and(|s| s.logical_bytes == 0)
+        && work.as_ref().is_some_and(|s| s.logical_bytes == 0)
+    {
+        Advice::Empty
+    } else {
+        Advice::Review
+    };
     let b = Bill {
+        prevention: owner
+            .start
+            .guard
+            .as_ref()
+            .map(|g| g.complete(owner.start.temp.volume)),
+        closeout: Some(Closeout {
+            advice,
+            cache_review_bytes: proofs.iter().map(|p| p.bytes).sum(),
+            protected_bytes: temp
+                .map_or(0, |s| s.protected_bytes)
+                .saturating_add(work.as_ref().map_or(0, |s| s.protected_bytes)),
+        }),
         codex_turns: ctx.codex_turns,
         cargo_target: ctx.cargo_target,
         schema_version: 1,
@@ -579,6 +651,11 @@ pub fn receipt(b: &Bill) -> String {
         amount(b.temp.as_ref()),
         amount(b.work.as_ref())
     );
+    if let Some(p) = &b.prevention {
+        let _ = write!(text, "\n{}", p.describe());
+    }
+    // Keep the short form bounded. The detailed bill carries each reason,
+    // the original checks and the measurements behind the recommendation.
     if !b.holds.is_empty() {
         let reasons = b
             .holds
@@ -586,25 +663,26 @@ pub fn receipt(b: &Bill) -> String {
             .map(|s| explain(s))
             .collect::<Vec<_>>()
             .join(" · ");
-        let _ = write!(text, "\n暂缓隔离    {reasons}");
-    } else if b.recoverable_count > 0 {
-        let _ = write!(text, " · {} 处缓存待核验", b.recoverable_count);
+        let _ = write!(text, "\n暂缓隔离    {reasons} · 请保留文件");
+    } else if let Some(c) = &b.closeout {
+        let _ = write!(text, "\n{}", c.summary(b.run_id));
     }
-    let complete =
-        b.temp.as_ref().is_some_and(|u| u.complete) && b.work.as_ref().is_none_or(|u| u.complete);
-    let review = b.temp.as_ref().map_or(0, |u| u.review_bytes);
-    let protected = b.temp.as_ref().map_or(0, |u| u.protected_bytes);
-    let other = b.temp.as_ref().map_or(0, |u| u.other_bytes);
     let _ = write!(
         text,
-        "\n\u{8bca}\u{65ad}\u{7ed3}\u{8bba}    {conclusion}\n\u{5904}\u{7406}\u{5efa}\u{8bae}    {advice}\n\u{7ec8}\u{7aef}\u{8d26}\u{5355}    taskfoot bill {id}\n\u{684c}\u{9762}\u{8d26}\u{5355}    taskfoot-gui --bill {id}",
-        id = b.run_id,
-        conclusion = crate::report::conclusion(&b.holds, complete, review, protected, other),
-        advice = crate::report::next_step(&b.holds, complete, review, protected, other)
+        "\n终端账单    taskfoot bill {id}\n桌面账单    taskfoot-gui --bill {id}",
+        id = b.run_id
     );
     text
 }
 
+fn finish_lines(b: &Bill, out: &mut String) {
+    if let Some(p) = &b.prevention {
+        let _ = writeln!(out, "{}", p.describe());
+    }
+    if let Some(c) = &b.closeout {
+        let _ = writeln!(out, "{}", c.summary(b.run_id));
+    }
+}
 pub fn brief(b: &Bill) -> String {
     let mut out = format!(
         "工作目录    {} · Git {}\n",
@@ -653,6 +731,7 @@ pub fn brief(b: &Bill) -> String {
         "处理建议    {}",
         crate::report::next_step(&b.holds, complete, review, protected, other)
     );
+    finish_lines(b, &mut out);
     let _ = writeln!(out, "资源账单    taskfoot bill {}", b.run_id);
     out
 }
@@ -735,6 +814,7 @@ pub fn render(b: &Bill) -> String {
             );
         }
     }
+    finish_lines(b, &mut out);
     out.push_str("仅为结束时快照。未见共享冲突不保证无人使用，隔离不会释放磁盘空间。\n");
     let complete =
         b.temp.as_ref().is_some_and(|u| u.complete) && b.work.as_ref().is_none_or(|u| u.complete);

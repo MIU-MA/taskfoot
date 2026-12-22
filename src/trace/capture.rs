@@ -44,7 +44,7 @@ impl Recorder {
             channel: super::live::Channel::new(h.start.run_id, h.start.home),
             disk_retry: None,
             home: h.tmp.parent().expect("registered tmp").to_owned(),
-            ids: [h.start.home, h.start.temp, ctx.work],
+            ids: [h.start.data_id(), h.start.temp, ctx.work],
             instances: HashMap::new(),
             trace: Trace {
                 schema_version: super::TRACE_VERSION,

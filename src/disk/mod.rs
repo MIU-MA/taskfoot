@@ -62,6 +62,14 @@ pub fn outside_state(root: &Path, local: &Path) -> io::Result<DirectoryId> {
     Ok(input.node.id)
 }
 
+/// A second storage area must not write into the project being built.
+/// Compare the complete pinned chains, including NTFS short-name aliases.
+pub(crate) fn disjoint(a: &Path, b: &Path) -> io::Result<bool> {
+    let a = ntfs::root(a)?;
+    let b = ntfs::root(b)?;
+    Ok(!a.contains_id(b.node.id) && !b.contains_id(a.node.id))
+}
+
 pub fn valid_location(name: &str) -> bool {
     ntfs::valid_name(name) && name.encode_utf16().count() <= 255
 }

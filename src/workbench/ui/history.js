@@ -45,6 +45,30 @@ function filters(){
     return !h.query||`${r.label} ${shortSource(r)} ${r.run_id}`.toLowerCase().includes(h.query);
   });
 }
+function preventionCard(d){
+  const g=d.prevention,c=d.closeout;
+  if(!g&&!c)return '';
+  const lines=[],amount=n=>Number.isFinite(n)?size(n):'未量完';
+  if(g){
+    const low=Number.isFinite(g.free_after_bytes)&&g.free_after_bytes<g.min_free_gib*1073741824;
+    lines.push(`<p class="prose">${esc(g.drive)} 盘 · ${g.relocated?'指定存储区':'默认位置'} · 启动时可用 ${amount(g.free_before_bytes)}，结束时 ${amount(g.free_after_bytes)}</p>`);
+    if(low)lines.push('<p class="notice">余量已低于启动门槛，请先核对磁盘占用。</p>');
+    if(g.reuse_cargo)lines.push(`<p class="prose">Cargo 项目缓存 ${amount(g.cache_before_bytes)} → ${amount(g.cache_after_bytes)} · 共享保留，单独统计</p>`);
+  }
+  if(c&&d.row.source==='command'){
+    const why=d.holds?.[0]?' · '+d.holds[0]:'';
+    const text={
+      empty:'本次临时目录与工作目录没有留下文件。',
+      review:'请打开目录核对成果和未分类文件，确认用途前保留。',
+      check_cache:amount(c.cache_review_bytes)+' 缓存可复核。点「检查缓存」查看能否先隔离。',
+      keep:'先保留这次的文件'+why
+    }[c.advice];
+    if(text)lines.push(`<p class="prose">${esc(text)}${c.protected_bytes>0?' · 受保护 '+amount(c.protected_bytes):''}</p>`);
+  }
+  if(!lines.length)return '';
+  return `<section class="panel block guard-receipt"><h3>${g?'存储防护':'收尾检查'}</h3>${lines.join('')}</section>`;
+}
+
 function receiptList(){
   const h=historyPage;
   if(!$('#records'))return;
@@ -245,6 +269,7 @@ function sessionDetails(d,notes,expanded){
     <div><h2 class="ellipsis" title="${esc(r.label)}">${esc(r.label)}${r.label===shortSource(r)?' 会话':''}</h2>
       <p class="mini muted">${dateText(r.started_at)} · ${shortSource(r)} 自动登记 · ${esc(r.run_id.slice(0,8))}</p>${gitRefPills(r.git_ref)}</div>
     <span class="tag ${warningRow(r)?'warn':'good'}"><i class="dot"></i>${context}</span></div>
+    ${preventionCard(d)}
     <section class="panel block session-folders">
       <div class="split"><h3>${now?'当前文件':'会话文件'}${known?' · '+size(now.logical_bytes):''}</h3>
         <div id="measure-action">${action('measure',now?'重新测量':'查看当前占用','refresh','primary')}</div></div>
@@ -314,6 +339,7 @@ function renderDetails(refresh=false){
       <div class="values">${stats.map(([name,value,sym])=>`<div><span class="label">${icon(sym,15)}${name}</span><strong>${esc(value==='—'?'未记录':value)}</strong></div>`).join('')}</div>
       <p class="sentence ${issue?'warning':''}">${icon(issue?'alert':'live',16)}<span>${esc(summaryText)}</span></p>
     </div>
+    ${preventionCard(d)}
     ${r.recoverable_count>0?`<div class="panel block"><div class="split"><h3>任务缓存 · ${r.recoverable_count}</h3>${action('plan','检查缓存','vault','tight')}</div><div id="plan"></div></div>`:''}
     ${h.bill?receiptEvidence(d,reason,true):''}
     ${points.length?`<div class="panel trace">

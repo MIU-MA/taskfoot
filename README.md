@@ -1,4 +1,15 @@
-# TaskFoot v0.354
+# TaskFoot v0.355
+
+**先决定任务文件写到哪里。** 在 Windows 工作台选「启动追踪 → 工作目录 → 存储防护」，选项目外的私人文件夹，例如 D 盘上已有的空文件夹。设好启动门槛，点「仅为此目录保存」。下次从这里追踪任务时，TaskFoot 会先核对存储盘余量，把临时文件和工作文件引导到选定的位置。设置只存本机，不改系统环境或项目文件。
+
+- **避免反复编译**　频繁用独立构建目录的 Rust 项目，可勾选同一项目复用 Cargo 构建目录。普通 Cargo 已经会复用项目的 `target`，没有换盘需求时可以保留默认设置。
+- **知道该保留什么**　任务结束看「任务账单」，专用文件和共享构建目录分列。只提示可复核缓存。失败、占用或保护条件不明时先保留，不自动删除。
+- **了解边界**　只有通过本版 `run` 或「启动追踪」启动的命令才受启动门槛约束。宿主钩子无法保证拦截。进程仍可忽略环境变量、写回项目或共享缓存。门槛只在启动前检查。
+
+[存储防护使用与两轮构建对照](docs/v0.355.md) · [查看启动界面](docs/workbench-guard.png)
+
+**桌面试用提醒**　默认绘制版在这台机器的两轮 70 次刷新压力检查中都出现 WebView2 异常记录，同样条件下软件绘制对照版两轮通过。详见[实测与限制](docs/v0.355.md#回归和桌面压力检查)。单用命令行无需开启 WebView2。
+
 
 **关掉工作台，也能知道今天哪些目录变大了。** 用 TaskFoot 追踪构建、测试，或在项目中接入本版 Codex、Orca 钩子。任务开始和结束时各读一次系统盘余量，抽查常见缓存与临时副本。下次打开「实时总览」就能看到今日账单和最多三条优先建议。无需常驻进程或计划任务。
 
@@ -6,7 +17,7 @@
 
 ## 第一次打开
 
-在 Windows 11 x64 上双击 `taskfoot-gui.exe`。先看 **实时总览 → 今日账单**。点 **查看依据** 看起止时间和前后大小，点 **定位** 打开对应位置。还没有记录时，先点 **查找增长**，安装或构建结束后再点 **复测**。也可以点 **选择目录** 跟踪单个位置。
+在 Windows 11 x64 上双击 `taskfoot-gui.exe`。要预防下次写满磁盘，先点右上角 **启动追踪**。排查已经发生的增长时，看 **实时总览 → 今日账单**。点 **查看依据** 看起止时间和前后大小，点 **定位** 打开对应位置。还没有记录时，先点 **查找增长**，安装或构建结束后再点 **复测**。也可以点 **选择目录** 跟踪单个位置。
 
 旧版插件和钩子不会随便携包升级。使用本版 `run` 可以立即记账。自动接入前请在项目中用对应版本检查 `taskfoot connect status`，参见[接入说明](docs/connections.md)。没有触发采样的时段无法还原，系统盘同期变化可能来自其他程序。
 
@@ -72,7 +83,7 @@
 - **看证据**。默认在根命令退出时保存一次作业指标和保护理由，不额外等待。需要观察退出后的残留进程时使用 `--watch 2..3600`，作业提前为空会提前返回。历史读数不证明某个 PID 现在仍在运行。
 - **看边界**。每条命令只有经 `run` 启动并成功关联 Windows 作业，才有相应进程数据。仅有 Orca 或 Codex 事件的任务沿用目录快照，可以复测登记目录。不会把整个宿主的内存算给某一轮对话。
 
-命令行显示 `0.354`，Cargo 与插件源码版本为 `0.3.54`。此前的集成与回归见[自动接入指南](docs/connections.md)、[真实试用与 v0.339 回放](docs/v0.339.md)、[回调开销](docs/v0.337.md)、[两种入口实测](docs/v0.335.md)、[桌面验证](docs/v0.332.md)、[v0.327 实测](docs/v0.327.md)、[离线开发验证](docs/v0.326.md)和[性能与安全回归](docs/v0.324.md)。
+命令行显示 `0.355`，Cargo 与插件源码版本为 `0.3.55`。此前的集成与回归见[自动接入指南](docs/connections.md)、[真实试用与 v0.339 回放](docs/v0.339.md)、[回调开销](docs/v0.337.md)、[两种入口实测](docs/v0.335.md)、[桌面验证](docs/v0.332.md)、[v0.327 实测](docs/v0.327.md)、[离线开发验证](docs/v0.326.md)和[性能与安全回归](docs/v0.324.md)。
 
 [追踪指标与本机实测](docs/v0.340.md) · [慢涨与回落](docs/v0.341.md) · [分目录增长](docs/v0.342.md) · [当前大文件](docs/v0.343.md)
 
@@ -95,6 +106,8 @@ $tf = 'D:\Tools\TaskFoot\taskfoot.exe'
 | 现在要做什么 | 从这里开始 |
 | --- | --- |
 | 在终端看前五处 | `.\taskfoot.exe scan --brief --root "$env:TEMP" --deep --by-allocated`，按 NTFS 分配量排序 |
+| 给当前工作目录设置存储防护 | `taskfoot guard set --storage "D:\TaskScratch" --min-free-gib 5`，先选真实存在的项目外文件夹，`taskfoot guard status` 核对 |
+| 临时换盘跑一次 | `taskfoot run --storage "D:\TaskScratch" --min-free-gib 5 -- cargo.exe test`，不覆盖已保存的防护设置 |
 | 看日常构建摘要 | `.\taskfoot.exe run --brief -- cargo.exe test`，在可信项目中指定可执行文件，完成后按需打开本次账单 |
 | 第一次盘点 TEMP | 点“磁盘空间 → 临时文件”。点锁查看保护理由，点心电图检查占用 |
 | 看一遍合成实验 | 在交付目录运行 `.\demo.exe`，无需模型账号、Node 或真实项目 |
@@ -278,11 +291,15 @@ $tf = 'D:\Tools\TaskFoot\taskfoot.exe'
 taskfoot run --label smoke --cargo-target -- cargo.exe test --locked --offline
 ```
 
+从对应项目的工作目录运行 `taskfoot guard set --storage "D:\TaskScratch" --min-free-gib 5 --reuse-cargo` 可以复用 TaskFoot 为此目录创建的 Cargo 构建目录。每次 `guard set` 都会替换这份设置，未勾选的功能不会保留。一次性参数不降低已保存的门槛。`taskfoot guard off` 关闭当前目录的防护，旧文件与历史仍然保留。相邻项目和其他工作树需单独启用。
+
 `--cargo-target` 只为新进程设置 `CARGO_TARGET_DIR`，指向本次 `work\cargo-target`。每次都创建新位置，可能导致重编译及额外磁盘占用，默认关闭。原有项目目录和共享缓存仍在计量范围外。工作产物不会自动移除。
 
 `history` 默认显示最近 30 条。`dashboard` 默认导出最近 100 条。两者都支持 `--limit 1..500` 和 `--json`。HTML 按标签、编号、来源筛选，点选柱形或任务行查看详情。它包含本机标签和任务编号，不含本机目录路径。导出只新建文件。遇到中断、丢失或旧版本无法提供的指标，界面显示未知。多轮共用的目录快照不能相加。
 
 ## TaskFoot 自己留下了多少
+
+启用指定位置后，`audit` 将每个已登记存储区（专用目录、隔离内容、项目共用 Cargo 缓存）单列在 `storage_pools` 中，避免跨区重复相加。顶层 `logical_bytes` 仍只含本机登记区。指定位置的 `audit <run-id>` 只统计该任务数据区，`records_included` 为 false，不含本机记录和共享缓存。
 
 `audit --top 5` 只读重扫本机 `%LOCALAPPDATA%\TaskFoot\runs`，显示当前最大的五处，默认 10 处，最多 128 处。总数包括隔离目录、记录文件及未能对应登记的内容，不包含复核清单隔离的 Node 依赖、WebView2 配置和缓存、程序、源码、基线、手动导出的文件或仓库编译目录。各轮账单可能指向同一目录，因此工具只对当前文件按身份汇总一次。
 
@@ -348,7 +365,7 @@ taskfoot run --label smoke --cargo-target -- cargo.exe test --locked --offline
 
 ## 本地状态与隐私
 
-每次登记使用 `%LOCALAPPDATA%\TaskFoot\runs\<UUID>\`，包括 `started.json`、`context.json`、`tmp\`、`work\`。`run` 另存 `report.json`，结算后有 `bill.json`，观测结束后另写有上限的 `trace.json`，符合隔离条件时保存 `receipts.json`。Orca 同一终端的后续回合使用首次登记的目录。登记保存本地目录身份，报告只记相对路径和观察结果。JSON 包含本地标签、相对文件名和进程名，请勿把敏感内容放入标签，分享前自行脱敏。示例见 [合成报告](fixtures/contracts/report-v1.json)。
+每次登记在 `%LOCALAPPDATA%\TaskFoot\runs\<UUID>\` 保存 `started.json`、`context.json`。默认在此创建 `tmp\`、`work\`，指定存储位置后这两个目录改在所选存储区内创建。只有本机 `%LOCALAPPDATA%\TaskFoot\guard\` 中的存储登记文件需要保存所选父目录的绝对路径。`run` 另存 `report.json`，结算后有 `bill.json`，观测结束后另写有上限的 `trace.json`，符合隔离条件时保存 `receipts.json`。Orca 同一终端的后续回合使用首次登记的目录。登记保存本地目录身份，报告只记相对路径和观察结果。JSON 包含本地标签、相对文件名和进程名，请勿把敏感内容放入标签，分享前自行脱敏。示例见 [合成报告](fixtures/contracts/report-v1.json)。
 
 桌面复核清单隔离的依赖另存于 `%LOCALAPPDATA%\TaskFoot\recovery\<UUID>\node_modules`，请保留旁边的 `recovery.json` 恢复记录。记录含目录身份和元数据摘要，恢复后小记录会留下。这里的依赖使用桌面「隔离与恢复」管理。
 
@@ -385,6 +402,8 @@ cargo build --locked --release --examples
 若准备分发本地构建，可在最后执行 `.\scripts\build-local.ps1 -Verify`。脚本为本次构建重映射 Rust 源路径，再对主程序和演示程序检查用户主目录、Cargo 目录和仓库路径，打印 SHA-256。普通 `cargo build` 可能把依赖源码的本机路径嵌入程序，重新构建后请再次运行脚本。脚本不修改全局设置。
 
 用 `.\scripts\build-local.ps1 -BenchHooks` 测量两种入口下各 6 轮合成任务的回调时间和进程内存，详见[自动接入验证](docs/v0.337.md)。
+
+用 `.\scripts\build-local.ps1 -BenchPrevention` 复测四组各 10 次的离线构建，分列实际编译次数、构建目录留存与工具自身内存。
 
 用 `.\scripts\build-local.ps1 -BenchWorkflow` 在合成项目上复跑 5 次真实的离线 Cargo 构建和测试。记录临时目录、独立工作目录和原项目目标目录的大小，分列工具进程与作业的内存。
 

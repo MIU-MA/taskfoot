@@ -45,9 +45,10 @@ fn remeasure(
 ) -> io::Result<Disk> {
     let (owner, registered) = ledger::observation_owner(h, source, turns)?;
     let dir = store::checked(&owner.start)?;
-    let ids = [owner.start.home, owner.start.temp, registered.work];
+    let ids = [owner.start.data_id(), owner.start.temp, registered.work];
+    let data = owner.start.pin_data(&dir)?;
     Ok(disk_sample(
-        &dir.path,
+        data.path(),
         ids,
         Budget::default(),
         progress,

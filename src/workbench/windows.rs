@@ -630,7 +630,9 @@ pub fn history(op: &str, data: &Value, p: &Progress, cwd: Option<&Path>) -> Resu
             Ok(
                 json!({"row":row,"resources":resources,"holds":details,"notes":notes,
                 "processes":history.as_ref().map(|h|&h.processes),"further":history.as_ref().map(|h|h.further_processes),
-                "recordedAfter":history.as_ref().and_then(|h|h.recorded_after_ms)}),
+                "recordedAfter":history.as_ref().and_then(|h|h.recorded_after_ms),
+                "prevention":history.as_ref().and_then(|h|h.prevention.as_ref()),
+                "closeout":history.as_ref().and_then(|h|h.closeout.as_ref())}),
             )
         }
         "verify" => Ok(json!(desktop::verify(id).map_err(|_| HISTORY)?)),

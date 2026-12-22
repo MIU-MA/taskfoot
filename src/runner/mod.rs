@@ -47,13 +47,31 @@ pub fn execute_with_cargo_target(
     execute_with(spec, temp_dir, true, Job::assign)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Target<'a> {
+    Inherit,
+    Isolated,
+    Reuse(&'a Path, crate::contracts::DirectoryId),
+}
+
 fn execute_with(
     spec: &RunSpec,
     temp_dir: &Path,
     cargo_target: bool,
     assign: fn(&Job, &OwnedHandle) -> bool,
 ) -> io::Result<(RunObservation, u64)> {
-    let (observation, elapsed, _) = launch_observed(spec, temp_dir, cargo_target, assign, None, 2)?;
+    let (observation, elapsed, _) = launch_observed(
+        spec,
+        temp_dir,
+        if cargo_target {
+            Target::Isolated
+        } else {
+            Target::Inherit
+        },
+        assign,
+        None,
+        2,
+    )?;
     Ok((observation, elapsed))
 }
 
@@ -66,7 +84,7 @@ pub(crate) struct Tail {
 pub(crate) fn tracked(
     spec: &RunSpec,
     temp_dir: &Path,
-    cargo_target: bool,
+    cargo_target: Target<'_>,
     recorder: &mut Recorder,
 ) -> io::Result<(RunObservation, u64, Tail)> {
     let grace_seconds = recorder.watch_seconds().min(2);
@@ -83,7 +101,7 @@ pub(crate) fn tracked(
 fn launch_observed(
     spec: &RunSpec,
     temp_dir: &Path,
-    cargo_target: bool,
+    cargo_target: Target<'_>,
     assign: fn(&Job, &OwnedHandle) -> bool,
     recorder: Option<&mut Recorder>,
     grace_seconds: u64,

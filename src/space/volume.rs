@@ -19,7 +19,13 @@ pub(super) fn system_drive() -> u8 {
 // Hooks only need a volume-checked free-space reading. In particular, do
 // not start a Shell apartment or query the recycle bin on a launch path.
 pub(super) fn system_free() -> Option<(char, u64, u64)> {
-    let letter = system_drive();
+    fixed_free(system_drive())
+}
+
+pub(crate) fn fixed_free(letter: u8) -> Option<(char, u64, u64)> {
+    if !letter.is_ascii_uppercase() {
+        return None;
+    }
     let serial = discovery::volume(letter).ok()?;
     let path = [letter as u16, 58, 92, 0];
     let mut free = 0;
